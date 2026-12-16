@@ -1,9 +1,16 @@
 @echo off
+rem Uso: Compilar.bat [datarestore|nexotool]   (padrao: datarestore, a versao publicada neste repositorio)
+rem As duas versoes fazem exatamente o mesmo; muda so a identidade visual, a licenca (so Nexotool)
+rem e o canal de atualizacao (Nexotool pelo site; Datarestore pelos releases deste repositorio).
 cd /d "%~dp0"
 setlocal
+set MARCA=%~1
+if "%MARCA%"=="" set MARCA=datarestore
+if /i not "%MARCA%"=="datarestore" if /i not "%MARCA%"=="nexotool" echo ERRO: marca deve ser datarestore ou nexotool& exit /b 1
 ".venv\Scripts\python.exe" -m pip install -r requirements-monitoring.txt pyinstaller
 if errorlevel 1 exit /b 1
-".venv\Scripts\python.exe" tools\make_icon.py
+".venv\Scripts\python.exe" -m marca_ui.definir_marca %MARCA%
+if errorlevel 1 exit /b 1
 if not exist "driveflow\oauth_client.json" echo AVISO: driveflow\oauth_client.json ausente. O executavel pedira o JSON OAuth ao conectar.
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m PyInstaller --noconfirm DriveFlow.spec

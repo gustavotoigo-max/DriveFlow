@@ -1,0 +1,78 @@
+{
+  "$descricao": "Padrão de janela comum a todos os softwares, nas marcas Nexotool e Datarestore. A estrutura e as medidas em 'comum' são iguais nas duas marcas; 'marcas' troca só cores, fontes, raios, sombra e logotipo. Este arquivo é idêntico nos repositórios identidade-visual-nexo e datarestore-identidade-visual.",
+  "versao": "1.0.0",
+  "comum": {
+    "janela": {
+      "inicial": [1200, 800],
+      "minima": [960, 640],
+      "limite-tela": 0.92,
+      "posicao": "centro da tela",
+      "moldura": "sem a barra do Windows; cantos arredondados e sombra do sistema no Windows 11",
+      "faixa-redimensionar": 6
+    },
+    "cabecalho": {
+      "altura": 48,
+      "logotipo-altura": 24,
+      "margem-esquerda": 16,
+      "nome-do-programa": "à direita do logotipo, separado por um traço vertical de 1 px e 16 px de altura",
+      "botoes-janela": { "largura": 46, "altura": 34, "icone": 10, "traco": 1.3 },
+      "dois-cliques": "maximiza / restaura",
+      "arrastar": "qualquer ponto livre, pelo arraste do Windows (Aero Snap continua funcionando)"
+    },
+    "linha-de-destaque": { "altura": 2, "posicao": "logo abaixo do cabeçalho", "preenchimento": "degradê da marca, 90°" },
+    "faixa-de-atualizacao": {
+      "altura": 40,
+      "posicao": "abaixo da linha de destaque, ocupa a largura toda; escondida quando não há versão nova",
+      "texto": "Nova versão {nova} do {programa} disponível (você usa a {atual}).",
+      "botoes": ["Atualizar agora", "O que mudou", "Depois"],
+      "verificacao": "3 s depois de abrir e a cada 6 h; sem internet não mostra nada"
+    },
+    "menu-lateral": { "largura": 232, "item-altura": 40, "icone": 20, "uso": "só quando o programa tem duas ou mais seções" },
+    "conteudo": { "margem": [24, 24, 24, 24], "titulo-ao-primeiro-cartao": 16, "entre-cartoes": 16 },
+    "cartao": { "padding": 20, "ordem": "Entrada → Progresso → Resultados" },
+    "formulario": { "coluna-de-rotulos": 150, "entre-linhas": 12 },
+    "controles": { "altura": 36, "botao-largura-minima": 120, "entre-botoes": 10, "borda-campo": 1 },
+    "barra-de-progresso": { "altura": 8, "raio": 4, "preenchimento": "degradê da marca" },
+    "log": { "fonte": "mono", "tamanho": 12, "fundo": "cor escura da marca", "padding": 12 },
+    "tabela": { "linha": 34, "cabecalho": 38 },
+    "rodape": { "altura": 32, "esquerda": "status atual", "direita": "versão (vX.Y.Z) e conta/licença quando houver" },
+    "dialogo": { "largura": 480, "linha-topo": 3, "padding": 24, "botoes": "à direita, principal por último" },
+    "texto": {
+      "titulo-pagina": [22, 600],
+      "titulo-dialogo": [16, 600],
+      "subtitulo": [13.5, 400],
+      "rotulo-e-botao": [13, 600],
+      "corpo": [13, 400],
+      "tabela": [12.5, 400],
+      "secundario": [12, 400],
+      "dica": [11.5, 400],
+      "rotulo-secao": [11, 600, "MAIÚSCULAS"]
+    },
+    "interacao": { "clique-opacidade": 0.88, "desabilitado-opacidade": 0.45, "foco": "borda 2 px na cor de ação" },
+    "tema": "automático (segue o Windows), claro ou escuro, escolhido em Configurações"
+  },
+  "marcas": {
+    "nexotool": {
+      "fonte-interface": ["Segoe UI Variable Text", "Segoe UI"],
+      "fonte-titulos": ["Segoe UI Variable Display", "Segoe UI"],
+      "fonte-mono": ["Cascadia Mono", "Consolas"],
+      "raio-controle": 8, "raio-cartao": 12, "raio-dialogo": 10,
+      "sombra-cartao": null,
+      "claro": { "cabecalho": "#0B1733", "fundo": "#F4F6FA", "superficie": "#FFFFFF", "borda": "#E2E8F0", "borda-campo": "#CBD5E1", "texto": "#0F172A", "texto-suave": "#475569", "acao": "#2563EB", "acao-hover": "#1D4ED8", "destaque": "#22D3EE", "degrade": ["#2563EB", "#22D3EE"], "erro": "#DC2626", "sucesso": "#16A34A", "aviso": "#D97706" },
+      "escuro": { "cabecalho": "#0B1733", "fundo": "#0A1222", "superficie": "#111B2E", "borda": "#24324E", "borda-campo": "#33456A", "texto": "#E6ECF5", "texto-suave": "#A9B5C9", "acao": "#3B82F6", "acao-hover": "#2563EB", "destaque": "#22D3EE", "degrade": ["#2563EB", "#22D3EE"], "erro": "#DC2626", "sucesso": "#16A34A", "aviso": "#D97706" },
+      "logotipo-cabecalho": "marca/svg/nexotool-horizontal-negativo.svg",
+      "icone": "marca/favicon/nexotool-app.ico"
+    },
+    "datarestore": {
+      "fonte-interface": ["IBM Plex Sans", "Segoe UI"],
+      "fonte-titulos": ["Montserrat", "Segoe UI"],
+      "fonte-mono": ["IBM Plex Mono", "Consolas"],
+      "raio-controle": 12, "raio-cartao": 20, "raio-dialogo": 16,
+      "sombra-cartao": "0 4px 14px rgba(3,35,92,.06)",
+      "claro": { "cabecalho": "#041A40", "fundo": "#F3F8FF", "superficie": "#FFFFFF", "borda": "#DCE6F5", "borda-campo": "#C9D6EA", "texto": "#14223D", "texto-suave": "#4A5875", "acao": "#0662E6", "acao-hover": "#0550C4", "destaque": "#00AEF6", "degrade": ["#0662E6", "#00AEF6"], "erro": "#D92D20", "sucesso": "#10844A", "aviso": "#FFB020" },
+      "escuro": { "cabecalho": "#0B0F15", "fundo": "#0F141B", "superficie": "#161C25", "borda": "#252F3D", "borda-campo": "#323D4E", "texto": "#D3DAE4", "texto-suave": "#98A3B3", "acao": "#3B7BDA", "acao-hover": "#3369BC", "destaque": "#62BCE0", "degrade": ["#3B7BDA", "#62BCE0"], "erro": "#D92D20", "sucesso": "#10844A", "aviso": "#E6A63A" },
+      "logotipo-cabecalho": "logos/svg/logo-horizontal-compacto-negativo.svg",
+      "icone": "icones-app/datarestore.ico"
+    }
+  }
+}

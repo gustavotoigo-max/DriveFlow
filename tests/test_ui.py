@@ -28,7 +28,8 @@ def test_ui_selection_persistence_settings_and_render(tmp_path, monkeypatch):
     app.processEvents()
     assert window.account.text() == 'Desconectado'
     assert window.account.geometry().right() < window.connect_btn.geometry().left()
-    assert not window.brand_icon.pixmap().isNull()
+    assert not window.windowIcon().isNull()
+    assert window.cabecalho.nome.text() == 'DriveFlow'
     assert not window.browser.units_button.icon().isNull()
     startup_calls = []
     monkeypatch.setattr('driveflow.startup.set_enabled', lambda enabled: startup_calls.append(enabled))
@@ -52,10 +53,6 @@ def test_ui_selection_persistence_settings_and_render(tmp_path, monkeypatch):
     assert window.selected()['id'] == ident
     window.pause_selected()
     assert db.get(ident)['status'] == 'pausado'
-    window.theme.setCurrentText('Escuro')
-    window.save_settings()
-    assert db.setting('theme') == 'Escuro'
-    window.theme.setCurrentText('Claro')
     db.remove(ident)
     model.clear()
     window.refresh()
@@ -130,8 +127,9 @@ def test_continue_adds_local_files_and_only_starts_checked_queue(tmp_path, monke
     window.continue_button.click()
     assert db.get(old_id)['status'] == 'aguardando'
     assert db.get(new_item['id'])['status'] == 'pausado'
-    window.theme.setCurrentText('Escuro')
-    assert '#0A1222' in app.styleSheet()
+    from driveflow import theme
+    brand = theme.aplicar(app, escuro=True)
+    assert brand.cores['fundo'] in app.styleSheet()
     window.show()
     app.processEvents()
     assert window.stats_panel.height() == 62
@@ -172,24 +170,30 @@ def test_login_uses_bundled_client_without_asking_for_json(tmp_path, monkeypatch
     db.conn.close()
 
 
-def test_legacy_dark_theme_maps_to_dark(tmp_path, monkeypatch):
-    from driveflow.theme import palette, is_dark
-    assert is_dark('Spotify') and is_dark('Escuro') and not is_dark('Claro')
-    assert palette('Azul profundo')['bg'] == palette('Escuro')['bg']
-    monkeypatch.setenv('DRIVEFLOW_DATA_DIR', str(tmp_path / 'state'))
+def test_colors_follow_the_brand_in_both_modes(tmp_path, monkeypatch):
+    """Sem tema próprio: claro/escuro segue o Windows e as cores vêm da marca da compilação."""
+    from driveflow import theme
     app = QApplication.instance() or QApplication([])
+    for dark in (False, True):
+        brand = theme.aplicar(app, escuro=dark)
+        colors = theme.palette()
+        assert colors['accent'] == brand.cores['acao'] and colors['bg'] == brand.cores['fundo']
+        assert colors['navy'] == brand.cores['cabecalho']
+        assert brand.cores['acao'] in app.styleSheet()
+    monkeypatch.setenv('DRIVEFLOW_DATA_DIR', str(tmp_path / 'state'))
     db, auth = Database(tmp_path / 'queue.sqlite3'), Auth()
-    db.save_setting('theme', 'Verde escuro')
+    db.save_setting('theme', 'Verde escuro')  # tema de versões antigas: ignorado
     manager = Manager(db, auth)
     monkeypatch.setattr(manager, 'tick', lambda: None)
     window = MainWindow(db, auth, manager)
     window.timer.stop()
-    assert window.theme.currentText() == 'Grafite e verde'
-    assert '#121212' in app.styleSheet() and palette('Grafite e verde')['accent'] == '#1DB954'
-    window.theme.setCurrentText('Escuro')
-    assert '#0A1222' in app.styleSheet()
+    assert not hasattr(window, 'theme')
+    assert window.menu.isVisibleTo(window) and len(window.nav) == window.pages.count() == 5
+    window.page(3)
+    assert window.nav[3].isChecked() and window.pages.currentIndex() == 3
     manager.pool.shutdown()
     db.conn.close()
+    theme.aplicar(app, escuro=False)
 
 
 def test_start_label_compress_button_and_compressed_volumes(tmp_path, monkeypatch):

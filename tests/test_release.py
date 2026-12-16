@@ -89,7 +89,7 @@ def test_auth_failure_reenables_connect_while_folder_task_pending(tmp_path, monk
 
 
 def test_simultaneous_charts_render_in_each_theme(tmp_path, monkeypatch):
-    from driveflow.theme import THEMES, stylesheet
+    from driveflow.theme import aplicar
     app = QApplication.instance() or QApplication([])
     if os.name == 'nt':
         for name in ('segoeui.ttf', 'segoeuib.ttf'):
@@ -97,8 +97,8 @@ def test_simultaneous_charts_render_in_each_theme(tmp_path, monkeypatch):
     page = ChartsPage()
     page.resize(1120, 700)
     rows = [dict(id=str(i), name=f'Backup {i+1}.zip', speed=0, elapsed=30, size=1000000000, offset=0, status='enviando') for i in range(2)]
-    for theme_index, theme in enumerate(THEMES):
-        app.setStyleSheet(stylesheet(theme))
+    for theme_index, theme in enumerate(('Claro', 'Escuro')):
+        aplicar(app, escuro=theme == 'Escuro')
         for i in range(50):
             monkeypatch.setattr('driveflow.charts.time.monotonic', lambda i=i, t=theme_index: 100 + t * 100 + i * 2)
             for n, row in enumerate(rows):
@@ -111,9 +111,9 @@ def test_simultaneous_charts_render_in_each_theme(tmp_path, monkeypatch):
         assert page.grab().save(str(tmp_path / f'{theme}.png'))
     screenshot = Path(__file__).resolve().parents[1] / 'docs' / 'graficos.png'
     assert page.grab().save(str(screenshot))
-    page.sample(rows, set(), 'Spotify')
+    page.sample(rows, set(), 'Escuro')
     assert len(page.plots) == 2
-    page.sample([], set(), 'Spotify')
+    page.sample([], set(), 'Escuro')
     assert not page.plots
     page.close()
 

@@ -1,0 +1,95 @@
+# Publica a versão Nexotool no site: gera o instalador e, se pedido, cria o release
+# "<produto>-vX.Y.Z" no win-portal com "<Exe>-Setup.exe" (é de lá que o site baixa e atualiza).
+# Publica só à mão (Actions > Publicar no site Nexotool > Run workflow, marcando "publicar"). Sem marcar,
+# e nos pull requests que mudam este arquivo, só gera o instalador como artefato, para conferir. A versão Datarestore não passa por aqui.
+# Para publicar, o repositório precisa do segredo WIN_PORTAL_RELEASES_TOKEN: token do GitHub com
+# permissão "Contents: Read and write" só no repositório win-portal.
+name: Publicar no site Nexotool
+on:
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar no site (sem marcar, só gera o instalador para conferir)"
+        type: boolean
+        default: false
+  pull_request:
+    paths: [".github/workflows/publicar-nexotool.yml"]
+
+permissions:
+  contents: read
+
+concurrency: publicar-nexotool
+
+jobs:
+  nexotool:
+    runs-on: windows-2022
+    env:
+      PRODUTO: "driveflow"
+      EXE: "DriveFlow"
+      NOME: "DriveFlow"
+      TOKEN_SITE: ${{ secrets.WIN_PORTAL_RELEASES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Versão (driveflow/version.py)
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content driveflow/version.py -Raw), "__version__ = '(\d+\.\d+\.\d+)'").Groups[1].Value
+          if (-not $v) { throw "__version__ não encontrada em driveflow/version.py" }
+          "VERSAO=$v" >> $env:GITHUB_ENV
+      - name: Dependências e Inno Setup
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements-monitoring.txt pytest pyinstaller
+          choco install innosetup -y --no-progress
+      - name: Testes (marca Nexotool)
+        shell: pwsh
+        run: |
+          $env:MARCA = "nexotool"
+          python -m pytest -q tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Cliente OAuth do Google (segredo DRIVEFLOW_OAUTH_CLIENT, nunca no Git)
+        shell: pwsh
+        env:
+          OAUTH: ${{ secrets.DRIVEFLOW_OAUTH_CLIENT }}
+        run: |
+          if ($env:OAUTH) { [IO.File]::WriteAllText("$PWD/driveflow/oauth_client.json", $env:OAUTH); "Cliente OAuth incluído." }
+          else { "AVISO: sem o segredo DRIVEFLOW_OAUTH_CLIENT; o programa pedirá o JSON OAuth ao conectar." }
+      - name: Gerar o instalador
+        shell: pwsh
+        run: |
+          python -m marca_ui.definir_marca nexotool
+          python -m PyInstaller --noconfirm DriveFlow.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item driveflow/oauth_client.json -ErrorAction SilentlyContinue
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSAO" "/DMyAppMarca=nexotool" DriveFlow.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force publicar | Out-Null
+          Copy-Item "dist/installer/DriveFlow-nexotool-Setup-$env:VERSAO.exe" "publicar/$env:EXE-Setup.exe"
+      - name: Conferir o instalador
+        shell: pwsh
+        run: |
+          $setup = "publicar/$env:EXE-Setup.exe"
+          if (-not (Test-Path $setup)) { throw "Instalador não gerado: $setup" }
+          "Versão $env:VERSAO, $((Get-Item $setup).Length) bytes, SHA-256 $((Get-FileHash $setup).Hash)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXE }}-Setup-nexotool
+          path: publicar/
+      - name: Publicar no site
+        if: github.event_name == 'workflow_dispatch' && inputs.publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.WIN_PORTAL_RELEASES_TOKEN }}
+        run: |
+          if (-not $env:TOKEN_SITE) { throw "Falta o segredo WIN_PORTAL_RELEASES_TOKEN neste repositório." }
+          if ($env:VERSAO -notmatch '^\d+\.\d+\.\d+$') { throw "A versão $env:VERSAO não é X.Y.Z: versão de teste não vai para o site." }
+          $tag = "$env:PRODUTO-v$env:VERSAO"
+          gh release view $tag --repo gustavotoigo-max/win-portal 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "A versão $tag já está publicada no site. Suba o número da versão." }
+          gh release create $tag "publicar/$env:EXE-Setup.exe" --repo gustavotoigo-max/win-portal `
+            --title "$env:NOME $env:VERSAO" --notes "$env:NOME $env:VERSAO (marca Nexotool). Gerado por $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Publicado: $tag"

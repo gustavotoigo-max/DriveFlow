@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, QUrl, QSize, QFileInfo
 from PySide6.QtGui import QDesktopServices, QColor, QIcon, QImage, QPixmap, QPainter
-from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QHBoxLayout, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QWidget, QFrame, QHBoxLayout, QVBoxLayout,
     QStackedWidget, QSplitter, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QFileDialog, QCheckBox, QComboBox, QSpinBox, QDoubleSpinBox, QFormLayout,
     QListWidget, QListWidgetItem, QPlainTextEdit, QSizePolicy, QMenu, QLineEdit, QScrollArea, QFileIconProvider)
@@ -14,8 +14,9 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QHBox
 from .drive import Drive
 from .auth import AuthError, bundled_client
 from .storage import data_dir
-from .theme import THEMES, stylesheet, palette, theme_name
-from . import window_chrome
+from .theme import marca, palette
+from .marca import (PROGRAMA, PRODUTO, icone_do_programa, usa_atualizador_proprio)
+from marca_ui import JanelaPadrao
 from .widgets import FileBrowser, label, button, size_text, themed_icon, SmoothProgressBar
 from . import startup
 from .version import __version__
@@ -32,9 +33,11 @@ class Bridge(QObject):
     update_progress = Signal(int)
 
 
-class MainWindow(QMainWindow):
-    def __init__(self, db, auth, manager):
-        super().__init__()
+class MainWindow(JanelaPadrao):
+    def __init__(self, db, auth, manager, canal=None):
+        m = marca()
+        icone = icone_do_programa(m.id)
+        super().__init__(m, programa=PROGRAMA, versao=__version__, canal=canal, icone=icone)
         self.db, self.auth, self.manager = db, auth, manager
         self.folder_stack = [('root', 'Meu Drive')]
         self.destination = None
@@ -51,26 +54,17 @@ class MainWindow(QMainWindow):
         self.winrar = winrar.find_winrar()
         self.bridge = Bridge()
         self.bridge.result.connect(self.task_done)
-        self.setWindowTitle('DriveFlow')
-        app_icon = QIcon(str(Path(__file__).resolve().parents[1] / 'upload.ico'))
-        self.setWindowIcon(app_icon)
-        window_chrome.make_frameless(self)
-        self.native_styled = False
-        self.resize(1390, 920)
-        self.setMinimumSize(1080, 750)
-        self.title_bar = window_chrome.TitleBar(self)
-        self.brand_icon = label('')
-        self.brand_icon.setFixedSize(20, 20)
-        self.brand_icon.setPixmap(app_icon.pixmap(20, 20))
-        self.title_bar.layout_.addWidget(self.brand_icon)
-        self.title_bar.layout_.addWidget(label('DriveFlow', 'appName'))
-        self.title_bar.layout_.addStretch()
+        # O cabeçalho do padrão (logotipo da marca e nome) faz o papel da barra de título;
+        # à direita, a conta Google: situação, e-mail e o botão de conectar.
+        self.title_bar = self.cabecalho
+        area = self.cabecalho.area
+        area.setContentsMargins(0, 0, 12, 0)
         self.connection_dot = label('')
         self.connection_dot.setFixedSize(7, 7)
-        self.title_bar.layout_.addWidget(self.connection_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        area.addWidget(self.connection_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         self.account = label('Desconectado', 'account')
         self.account.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        self.title_bar.layout_.addWidget(self.account, 0, Qt.AlignmentFlag.AlignVCenter)
+        area.addWidget(self.account, 0, Qt.AlignmentFlag.AlignVCenter)
         self.update_connection_dot()
         self.connect_btn = button(self.login_text(), self.connect_account)
         self.connect_btn.setObjectName('navyButton')
@@ -82,42 +76,16 @@ class MainWindow(QMainWindow):
         painter.end()
         self.connect_btn.setIcon(QIcon(gmail))
         self.connect_btn.setIconSize(QSize(24, 12))
-        self.title_bar.layout_.addWidget(self.connect_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.title_bar.finish()
-        chrome = QWidget()
-        chrome_box = QVBoxLayout(chrome)
-        chrome_box.setContentsMargins(0, 0, 0, 0)
-        chrome_box.setSpacing(0)
-        chrome_box.addWidget(self.title_bar)
-        accent_line = QFrame()
-        accent_line.setObjectName('accentLine')
-        accent_line.setFixedHeight(2)
-        chrome_box.addWidget(accent_line)
-        self.setMenuWidget(chrome)
-        root = QWidget()
-        self.setCentralWidget(root)
-        outer = QHBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        sidebar = QFrame()
-        sidebar.setObjectName('sidebar')
-        sidebar.setFixedWidth(208)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(12, 18, 12, 18)
-        side.setSpacing(2)
-        self.nav = []
+        area.addWidget(self.connect_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        # Menu lateral do padrão; as páginas ficam numa pilha própria, abaixo das métricas.
         self.nav_assets = ['transferencias_24px.png', 'graficos.svg', 'historico_24px.png', 'config_24px.png', 'lista_24px.png']
-        for i, title in enumerate(['Transferências', 'Gráficos', 'Histórico', 'Configurações', 'Atividade']):
-            btn = button(title, lambda checked=False, n=i: self.page(n))
-            btn.setObjectName('nav')
-            btn.setCheckable(True)
-            btn.setIconSize(QSize(20, 20))
-            side.addWidget(btn)
-            self.nav.append(btn)
-        side.addStretch()
-        outer.addWidget(sidebar)
-        main = QVBoxLayout()
-        main.setContentsMargins(24, 20, 24, 16)
+        self.menu.escolhido.disconnect()
+        for title in ['Transferências', 'Gráficos', 'Histórico', 'Configurações', 'Atividade']:
+            self.menu.adicionar(title)
+        self.nav = self.menu._grupo.buttons()
+        self.menu.show()
+        self.menu.escolhido.connect(self.page)
+        main = self.conteudo
         header = QHBoxLayout()
         header.setSpacing(16)
         self.stats_panel = QFrame()
@@ -150,13 +118,8 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.history_page())
         self.pages.addWidget(self.settings_page())
         self.pages.addWidget(self.activity_page())
-        main.addWidget(self.pages)
-        outer.addLayout(main)
-        self.statusBar().setSizeGripEnabled(False)
-        self.status_text = label('')
-        self.status_text.setContentsMargins(10, 0, 0, 0)
-        self.statusBar().addWidget(self.status_text, 1)
-        self.statusBar().addPermanentWidget(label(f'v{__version__}'))
+        main.addWidget(self.pages, 1)
+        self.status_text = self.rodape.status
         self.status_token = 0
         self.show_status('Fila salva neste computador')
         self.page(0)
@@ -169,7 +132,7 @@ class MainWindow(QMainWindow):
         self.folder_timer = QTimer(self)
         self.folder_timer.timeout.connect(self.refresh_watched_folders)
         self.folder_timer.start(30000)
-        if getattr(sys, 'frozen', False) and '--smoke-test' not in sys.argv:
+        if usa_atualizador_proprio(m.id) and getattr(sys, 'frozen', False) and '--smoke-test' not in sys.argv:
             self.update_timer = QTimer(self)
             self.update_timer.timeout.connect(self.auto_check_update)
             self.update_timer.start(6 * 60 * 60 * 1000)
@@ -185,16 +148,6 @@ class MainWindow(QMainWindow):
         self.status_text.setText(text)
         if timeout:
             QTimer.singleShot(timeout, lambda: token == self.status_token and self.show_status('Fila salva neste computador'))
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not self.native_styled:
-            self.native_styled = True
-            window_chrome.apply_native_style(self)
-
-    def nativeEvent(self, event_type, message):
-        handled = window_chrome.native_event(self, event_type, message)
-        return handled if handled is not None else super().nativeEvent(event_type, message)
 
     def panel(self):
         frame = QFrame()
@@ -318,12 +271,6 @@ class MainWindow(QMainWindow):
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         form.setSpacing(18)
-        self.theme = QComboBox()
-        self.theme.addItems(THEMES)
-        saved = self.db.setting('theme', 'Automático')
-        self.theme.setCurrentText(theme_name(saved))
-        self.theme.currentTextChanged.connect(self.save_settings)
-        form.addRow('Tema', self.theme)
         self.start_windows = QCheckBox('Abrir o DriveFlow ao entrar no Windows')
         self.start_windows.setChecked(self.db.setting('start_with_windows', True))
         form.addRow('Inicialização', self.start_windows)
@@ -401,6 +348,11 @@ class MainWindow(QMainWindow):
         self.install_button.setEnabled(False)
         box.addWidget(self.update_button)
         box.addWidget(self.install_button)
+        if not usa_atualizador_proprio(marca().id):
+            # Versão Nexotool: a atualização vem do site, pela faixa no alto da janela.
+            self.update_status.setText(f'Versão {__version__}\nAs atualizações aparecem no alto da janela.')
+            self.update_button.hide()
+            self.install_button.hide()
         layout.addWidget(frame)
         layout.addWidget(self.whatsapp_panel())
         frame, box = self.panel()
@@ -807,10 +759,9 @@ class MainWindow(QMainWindow):
             btn.setChecked(i == index)
 
     def apply_theme(self):
-        theme = self.db.setting('theme', 'Automático')
-        QApplication.instance().setStyleSheet(stylesheet(theme))
-        accent = palette(theme)['accent']
-        colors = palette(theme)
+        """Cores da marca nos desenhos próprios (barras, ícones). Claro/escuro segue o Windows ao abrir."""
+        colors = palette()
+        accent = colors['accent']
         SmoothProgressBar.colors = dict(track=colors['disabled_fill'], start=colors['accent'], end=colors['cyan'], text=colors['text'],
                                         done_start=colors['done_start'], done_end=colors['done_end'])
         for bar in self.findChildren(SmoothProgressBar):
@@ -818,7 +769,7 @@ class MainWindow(QMainWindow):
         for btn, filename in zip(self.nav, self.nav_assets):
             btn.setIcon(themed_icon(filename, accent))
         for btn, asset in self.icon_buttons + [self.browser_back]:
-            btn.setIcon(themed_icon(asset, palette(theme)['muted']))
+            btn.setIcon(themed_icon(asset, colors['muted']))
         self.action_icons = {name: themed_icon(name, accent) for name in ('play_24px.png', 'pausa_24px.png', 'stop.png', 'remover.png')}
 
     def update_connection_dot(self):
@@ -850,12 +801,10 @@ class MainWindow(QMainWindow):
                 self.start_windows.setChecked(self.db.setting('start_with_windows', True))
                 return
             self.db.save_setting('start_with_windows', requested_startup)
-        for key, value in [('theme', self.theme.currentText()),
-                           ('concurrency', self.concurrency.value()), ('chunk_mib', int(self.chunks.currentText())),
+        for key, value in [('concurrency', self.concurrency.value()), ('chunk_mib', int(self.chunks.currentText())),
                            ('retries', self.retries.value()), ('full_scope', self.full_scope.isChecked()),
                            ('compress_upload_limit', self.compress_limit.value()), ('advanced_pipeline', self.advanced.isChecked())]:
             self.db.save_setting(key, value)
-        self.apply_theme()
         self.show_status('Configurações salvas.', 6000)
 
     def task(self, fn, callback, auth_task=False, on_error=None, silent=False):
@@ -1233,7 +1182,7 @@ class MainWindow(QMainWindow):
                     cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     cell.setCheckState(Qt.CheckState.Checked if item['enabled'] else Qt.CheckState.Unchecked)
                 if col == 2 and not history:
-                    colors = palette(self.db.setting('theme', 'Automático'))
+                    colors = palette()
                     cell.setForeground(QColor(colors['accent'] if item['status'] in ('enviando', 'retomando', 'compactando') else colors['subtle']))
             if not history:
                 definitions = ([('play_24px.png', 'Iniciar / continuar', None), ('pausa_24px.png', 'Pausar', None),

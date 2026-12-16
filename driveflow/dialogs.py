@@ -11,8 +11,8 @@ class Dialog(QDialog):
     def __init__(self, parent, title, icon=None):
         super().__init__(parent)
         if not QApplication.instance().styleSheet():
-            from .theme import stylesheet
-            QApplication.instance().setStyleSheet(stylesheet('Automático'))
+            from .theme import aplicar
+            aplicar(QApplication.instance())
         self.setWindowTitle(title)
         window_chrome.make_frameless(self)
         self.native_styled = False
