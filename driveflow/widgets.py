@@ -244,7 +244,7 @@ class FileBrowser(QWidget):
         comum dos arquivos marcados ou, por fim, a pasta aberta."""
         folders = self.model.folders()
         if folders:
-            return folders[0]
+            return str(Path(folders[0]))  # Caminho no formato do sistema, como nos outros casos.
         index = self.tree.currentIndex()
         if index.isValid() and self.tree.selectionModel().isSelected(index):
             path = Path(self.model.filePath(index))
