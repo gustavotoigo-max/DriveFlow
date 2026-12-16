@@ -16,11 +16,11 @@
 #if MyAppMarca == "datarestore"
   #define MyAppPublisher "Datarestore Recuperação de Dados"
   #define MyAppId "{{A1CF0696-3748-4075-993F-85460BAB3EC4}"
-  #define MyAppDir "{localappdata}\Programs\{#MyAppName}"
+  #define MyAppDir "{localappdata}\Programs\" + MyAppName
 #else
   #define MyAppPublisher "Nexotool"
   #define MyAppId "{{89B3B506-619F-4DF7-9CBF-4737E4B414DC}"
-  #define MyAppDir "{localappdata}\Programs\Nexotool\{#MyAppName}"
+  #define MyAppDir "{localappdata}\Programs\Nexotool\" + MyAppName
 #endif
 
 [Setup]
