@@ -2,6 +2,7 @@
 ; Gere o programa antes (marca_ui.definir_marca <marca> e PyInstaller DriveFlow.spec, que gera dist\DriveFlow\) e rode, na raiz do repositório:
 ;   ISCC /DMyAppVersion=X.Y.Z /DMyAppMarca=nexotool DriveFlow.iss
 ; A marca Nexotool vai para o site (fluxo "Publicar no site Nexotool"); cada marca tem o próprio AppId,
+; e a Nexotool instala em Programs\Nexotool,
 ; então as duas podem ficar instaladas no mesmo computador.
 #ifndef MyAppVersion
   #error Informe a versão: /DMyAppVersion=X.Y.Z
@@ -15,9 +16,11 @@
 #if MyAppMarca == "datarestore"
   #define MyAppPublisher "Datarestore Recuperação de Dados"
   #define MyAppId "{{A1CF0696-3748-4075-993F-85460BAB3EC4}"
+  #define MyAppDir "{localappdata}\Programs\{#MyAppName}"
 #else
   #define MyAppPublisher "Nexotool"
   #define MyAppId "{{89B3B506-619F-4DF7-9CBF-4737E4B414DC}"
+  #define MyAppDir "{localappdata}\Programs\Nexotool\{#MyAppName}"
 #endif
 
 [Setup]
@@ -26,7 +29,7 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={localappdata}\Programs\{#MyAppName}
+DefaultDirName={#MyAppDir}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
