@@ -64,7 +64,7 @@ def folha_de_estilo(m: Marca) -> str:
     QPushButton:disabled {{ color: {rgba(c['texto'], 0.45)}; border-color: {rgba(c['borda-campo'], 0.45)}; }}
     QPushButton#primario {{ background: {c['acao']}; color: #FFFFFF; border-color: {c['acao']}; }}
     QPushButton#primario:hover {{ background: {c['acao-hover']}; border-color: {c['acao-hover']}; }}
-    QPushButton#primario:disabled {{ background: {rgba(c['acao'], 0.45)}; border-color: transparent; }}
+    QPushButton#primario:disabled {{ background: {rgba(c['acao'], 0.45)}; border-color: transparent; color: {rgba('#FFFFFF', 0.6)}; }}
     QPushButton#perigo {{ background: {c['erro']}; color: #FFFFFF; border-color: {c['erro']}; }}
     QPushButton#link {{ min-width: 0; padding: 0 4px; border: 0; background: transparent; color: {c['acao']}; font-weight: 400; }}
     QPushButton#link:hover {{ text-decoration: underline; }}
