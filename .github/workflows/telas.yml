@@ -1,0 +1,52 @@
+# Padrão de janela: testa nas duas marcas, gera os executáveis e captura as telas para conferir.
+#   Datarestore (releases deste repositório) e Nexotool (site Nexotool, licença por cupom) fazem
+#   exatamente o mesmo; só muda a identidade visual. As imagens também saem no log (base64).
+name: Telas das duas marcas
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  telas:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Dependências
+        run: python -m pip install -r requirements-monitoring.txt pytest pyinstaller
+      - name: Testes (nas duas marcas)
+        shell: pwsh
+        run: |
+          foreach ($marca in "datarestore", "nexotool") {
+            $env:MARCA = $marca
+            python -m pytest -q tests
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Gerar as duas marcas e capturar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force capturas-ci | Out-Null
+          foreach ($marca in "datarestore", "nexotool") {
+            python -m marca_ui.definir_marca $marca
+            python -m PyInstaller --noconfirm DriveFlow.spec
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            foreach ($tema in "claro", "escuro") {
+              $nome = "driveflow-$marca-$tema"
+              $p = Start-Process "dist/DriveFlow/DriveFlow.exe" -ArgumentList @($tema, "--captura", "$PWD/capturas-ci/$nome.png") -PassThru
+              if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "a janela não fechou ($nome)" }
+              if (-not (Test-Path "capturas-ci/$nome.png")) { throw "a janela não gerou a captura ($nome)" }
+            }
+          }
+          Get-ChildItem capturas-ci
+      - name: Capturas no log (para conferir sem baixar o artefato)
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem capturas-ci/*.png -ErrorAction SilentlyContinue | ForEach-Object { "==CAPTURA $($_.Name)"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)); "==FIM" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: capturas, path: capturas-ci }

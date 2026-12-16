@@ -116,13 +116,21 @@ Qualquer tipo de arquivo é aceito. O aplicativo não abre arquivos compactados 
 
 O Google pode expirar sessões de upload; portanto a retomada depende de uma sessão ainda válida. Consulte a [documentação oficial de upload retomável](https://developers.google.com/workspace/drive/api/guides/manage-uploads).
 
+## Duas marcas
+
+O mesmo código gera duas versões que fazem exatamente o mesmo; muda só a identidade visual:
+
+- **Datarestore** (`Compilar.bat` ou `Compilar.bat datarestore`): a versão publicada nos releases deste repositório. Abre livre e atualiza por esses releases, como antes.
+- **Nexotool** (`Compilar.bat nexotool`): a versão do site Nexotool. Pede a licença do site (entrada pelo navegador; licença por cupom) e atualiza pelo site, na faixa no alto da janela.
+
+No desenvolvimento, `set MARCA=nexotool` ou `datarestore` antes de `python run.py` (`claro` ou `escuro` força o tema).
+
 ## Interface e configurações
 
-- Temas: azul profundo, cinza grafite, verde escuro e Spotify (preto/cinza com verde `#1DB954`); bordas com raio de 4–5 px.
+- Janela no padrão comum dos programas Nexotool e Datarestore (`marca_ui/`, cópia da biblioteca dos repositórios de identidade visual): cabeçalho com o logotipo da marca, menu lateral, rodapé com a versão. Claro ou escuro segue o Windows; as cores vêm da marca.
 - Indicadores agrupados em uma faixa compacta no topo; caixas de seleção persistentes na fila e uma única ação Continuar para envio.
-- Ícone `upload.png` na marca lateral e na janela; ícone de disco do Windows no botão Unidades.
-- Ícone próprio na barra de tarefas e no executável, usando `upload.ico` com tamanhos de 16 a 256 px e identificação do aplicativo no Windows. `tools/make_icon.py` gera o ICO a partir de `upload.png` durante a compilação.
-- Menu lateral com os PNGs de 24 px fornecidos, em espaços iguais e sem deslocamento ao selecionar. A cor é aplicada na interface, preservando os arquivos originais: azul profundo `#66D7B0`, cinza grafite `#98BAFF`, verde escuro `#84D6AA`, Spotify `#1DB954`.
+- Ícone do DriveFlow em cada marca (`icones/<marca>.ico`) na janela, na barra de tarefas e no executável; ícone de disco do Windows no botão Unidades.
+- Menu lateral com os PNGs de 24 px fornecidos, coloridos na cor de ação da marca, preservando os arquivos originais.
 - Status compacto Conectado/Desconectado; a conta conectada aparece ao passar o mouse sobre o status.
 - Abertura automática ao entrar no Windows, para o usuário atual. Pode ser desligada em **Configurações → Inicialização**. A inicialização não retoma uploads interrompidos automaticamente.
 - Explorador local com caixas de seleção e tamanho; navegador do Meu Drive com paginação e criação de pastas.

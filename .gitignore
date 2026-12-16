@@ -34,3 +34,4 @@ smoke-*.json
 docs/smoke-*.json
 # Capturas de diagnóstico locais podem conter dados de contas e pareamento.
 docs/*.png
+marca_ui/_marca_build.py
