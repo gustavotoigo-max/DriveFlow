@@ -11,7 +11,7 @@ programas da loja:
   (`POST /api/revalidar`); sem internet, continua liberado até `offline_max_days` (30) desde a última validação;
 - licença revogada, vencida ou removida do computador no site: bloqueia e pede a chave de novo.
 
-Endereço do site: variável NEXOTOOL_SITE ou `SITE`.
+Endereço do site: variável NEXOTOOL_SITE ou `SITE` (chamadas) e `SITE_PAGINAS` (navegador).
 """
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ from typing import Callable
 from .marca import marca_atual
 
 SITE = "https://win-portal.vercel.app"
+#: Endereço do site para a pessoa (login e Minha conta só funcionam no domínio principal).
+SITE_PAGINAS = "https://www.nexotool.com.br"
 #: Identificador do contrato (o mesmo dos outros programas da loja; não muda).
 APP_ID = "com.winportal.windowssoftware"
 #: Chave pública Ed25519 do site (a mesma que assina as atualizações).
@@ -59,14 +61,20 @@ def site() -> str:
     return (os.environ.get("NEXOTOOL_SITE") or SITE).rstrip("/")
 
 
+def site_paginas() -> str:
+    """Endereço aberto no navegador. O login do site vale só no domínio principal, por isso as páginas
+    não usam o endereço das chamadas do programa (win-portal.vercel.app)."""
+    return (os.environ.get("NEXOTOOL_SITE") or SITE_PAGINAS).rstrip("/")
+
+
 def pagina_do_produto(produto: str) -> str:
     """Página do programa no site (onde se obtém a licença com cupom)."""
-    return f"{site()}/pt/solucoes/{produto}"
+    return f"{site_paginas()}/pt/solucoes/{produto}"
 
 
 def pagina_da_conta() -> str:
     """Minha conta: mostra a chave e os computadores ativados."""
-    return f"{site()}/pt/dashboard"
+    return f"{site_paginas()}/pt/dashboard"
 
 
 def abrir_no_navegador(url: str) -> None:
