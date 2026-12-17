@@ -410,22 +410,17 @@ class MenuLateral(QtWidgets.QFrame):
 # ------------------------------------------------------------------ licença (só Nexotool)
 class _SinaisLicenca(QtCore.QObject):
     situacao = Signal(object)
-    pedido = Signal(object)
-    falhou = Signal(str)
 
 
 class PainelLicenca(QtWidgets.QWidget):
-    """Cobre o menu e as páginas enquanto a licença não está liberada (só na versão Nexotool).
-    Mesmo fluxo e textos dos painéis C#: retoma o acesso salvo → senão "Entrar pelo navegador" → sessão aberta."""
+    """Cobre o menu e as páginas enquanto a licença não está ativa (só na versão Nexotool).
+    Mesmo fluxo e textos dos painéis C#: licença salva → senão e-mail e chave do site → ativada."""
 
     def __init__(self, janela: "JanelaPadrao", produto: str):
         super().__init__()
-        self._janela, self._programa = janela, janela.programa
+        self._janela, self._programa, self._produto = janela, janela.programa, produto
         self.guarda = licenca.criar(produto, janela.programa, janela.versao)
         self._sinais = _SinaisLicenca()
-        self._pedido: licenca.PedidoLogin | None = None
-        self._espera: threading.Event | None = None
-        self._acao_principal = self._acao_secundaria = None
         m, k = janela.marca, janela.marca.comum
 
         fora = QtWidgets.QVBoxLayout(self)
@@ -444,70 +439,64 @@ class PainelLicenca(QtWidgets.QWidget):
 
         self._titulo = QtWidgets.QLabel(objectName="tituloDialogo", wordWrap=True)
         self._texto = QtWidgets.QLabel(wordWrap=True)
-        self._codigo = QtWidgets.QLabel(alignment=QtCore.Qt.AlignCenter, objectName="codigoLicenca")
-        self._codigo.setStyleSheet(
-            f"#codigoLicenca {{ background: {rgba(m.cores['acao'], 0.12)}; border-radius: {m.raio_controle}px;"
-            f" padding: 12px 16px; font-family: \"{m.fonte_mono}\"; font-size: 26px; font-weight: 600; color: {m.cores['texto']}; }}")
+        self._email = QtWidgets.QLineEdit(placeholderText="e-mail da sua conta no site")
+        self._chave = QtWidgets.QLineEdit(placeholderText="WIN-XXXX-XXXX-XXXX-XXXX")
+        self._chave.setFont(QtGui.QFont(m.fonte_mono))
+        self._form = QtWidgets.QWidget()
+        f = Formulario(m)
+        f.linha("E-mail", self._email)
+        f.linha("Chave", self._chave)
+        self._form.setLayout(f)
         self._situacao = QtWidgets.QLabel(objectName="secundario", wordWrap=True)
         self._principal = QtWidgets.QPushButton(objectName="primario")
-        self._secundario = QtWidgets.QPushButton()
         self._link = QtWidgets.QPushButton("Obter licença no site", objectName="link")
+        self._conta = QtWidgets.QPushButton("Ver minha chave", objectName="link")
         botoes = QtWidgets.QHBoxLayout()
         botoes.setSpacing(k["controles"]["entre-botoes"])
         botoes.addWidget(self._link)
+        botoes.addWidget(self._conta)
         botoes.addStretch(1)
-        botoes.addWidget(self._secundario)
         botoes.addWidget(self._principal)
         cl = cartao.layout_
         cl.addWidget(self._titulo)
         cl.addSpacing(8)
         cl.addWidget(self._texto)
-        self._esp_codigo = QtWidgets.QSpacerItem(0, 16)
-        cl.addItem(self._esp_codigo)
-        cl.addWidget(self._codigo)
+        self._esp_form = QtWidgets.QSpacerItem(0, 16)
+        cl.addItem(self._esp_form)
+        cl.addWidget(self._form)
         self._esp_situacao = QtWidgets.QSpacerItem(0, 12)
         cl.addItem(self._esp_situacao)
         cl.addWidget(self._situacao)
         cl.addSpacing(20)
         cl.addLayout(botoes)
 
-        self._principal.clicked.connect(lambda: self._acao_principal and self._acao_principal())
-        self._secundario.clicked.connect(lambda: self._acao_secundaria and self._acao_secundaria())
-        self._link.clicked.connect(lambda: licenca.abrir_no_navegador(licenca.SITE_CONTA))
+        self._acao = None
+        self._principal.clicked.connect(lambda: self._acao and self._acao())
+        self._email.returnPressed.connect(self._chave.setFocus)
+        self._chave.returnPressed.connect(lambda: self._acao and self._acao())
+        self._link.clicked.connect(lambda: licenca.abrir_no_navegador(licenca.pagina_do_produto(produto)))
+        self._conta.clicked.connect(lambda: licenca.abrir_no_navegador(licenca.pagina_da_conta()))
         self._sinais.situacao.connect(self._mostrar)
-        self._sinais.pedido.connect(self._aguardar)
-        self._sinais.falhou.connect(self._falha_ao_comecar)
         self.guarda.ao_mudar = self._sinais.situacao.emit
-        self._conectando("Conferindo a licença…")
+        self._ocupado("Conferindo a licença…")
         QtCore.QTimer.singleShot(0, lambda: self._em_fundo(self.guarda.retomar))
 
     def _em_fundo(self, trabalho):
         threading.Thread(target=trabalho, daemon=True).start()
 
     def fechar(self):
-        """Ao fechar a janela: encerra a sessão no servidor (espera no máximo 4 s)."""
-        if self._espera:
-            self._espera.set()
-        t = threading.Thread(target=self.guarda.fechar, daemon=True)
-        t.start()
-        t.join(4)
+        self.guarda.fechar()
 
-    def _estado(self, titulo, texto, principal=None, acao_principal=None, secundario=None, acao_secundaria=None):
+    def _estado(self, titulo, texto, principal=None, acao=None, formulario=False):
         self._titulo.setText(titulo)
         self._texto.setText(texto)
         self._principal.setText(principal or "")
         self._principal.setVisible(principal is not None)
-        self._acao_principal = acao_principal
-        self._secundario.setText(secundario or "")
-        self._secundario.setVisible(secundario is not None)
-        self._acao_secundaria = acao_secundaria
-        self._mostrar_codigo(False)
+        self._principal.setEnabled(True)
+        self._acao = acao
+        self._form.setVisible(formulario)
+        self._esp_form.changeSize(0, 16 if formulario else 0)
         self._aviso("")
-
-    def _mostrar_codigo(self, sim: bool):
-        self._codigo.setVisible(sim)
-        self._esp_codigo.changeSize(0, 16 if sim else 0)
-        self._codigo.parentWidget().layout().invalidate()
 
     def _aviso(self, texto: str):
         """Linha de situação; vazia, some junto com o espaço de 12 antes dela."""
@@ -516,90 +505,40 @@ class PainelLicenca(QtWidgets.QWidget):
         self._esp_situacao.changeSize(0, 12 if texto else 0)
         self._situacao.parentWidget().layout().invalidate()
 
-    def _conectando(self, texto: str):
-        self._estado(f"{self._programa} · conta Nexotool", texto)
+    def _ocupado(self, texto: str):
+        self._estado(f"{self._programa} · licença Nexotool", texto)
         self._janela._mostrar_licenca(True)
 
     def _mostrar(self, st: licenca.Situacao):
         conta = self._janela.rodape.conta
-        g = self.guarda
         if st.estado == licenca.AUTORIZADO:
-            conta.setText("Licença ativa")
-            self._janela._mostrar_licenca(False)
-            return
-        if st.estado == licenca.SEM_COMUNICACAO and g.autorizada:
-            conta.setText(f"Sem comunicação · liberado por {int(-(-g.liberada_por // 60))} min")
+            email = self.guarda.email
+            conta.setText(f"Licença ativa · {email}" if email else "Licença ativa")
             self._janela._mostrar_licenca(False)
             return
         if st.estado == licenca.SEM_COMUNICACAO:
             conta.setText("Sem comunicação")
-            self._estado("Sem comunicação com o servidor", st.mensagem, "Tentar de novo", self._retomar)
-        elif st.estado == licenca.CONFLITO:
-            conta.setText("Conta em uso em outro computador")
-            self._estado("Conta em uso", st.mensagem, "Tentar de novo", self._retomar, "Sair da conta", self._sair)
-        elif st.estado == licenca.NEGADO:
-            conta.setText("Sem licença")
-            self._estado("Licença não liberada", st.mensagem + " A licença é liberada pelo site Nexotool, com cupom.",
-                         "Tentar de novo", self._retomar, "Sair da conta", self._sair)
+            self._estado("Sem comunicação com o site", st.mensagem, "Tentar de novo", self._retomar)
         else:
-            if self._pedido is not None and self._espera is not None:
-                return  # aguardando a confirmação no site
-            conta.setText("Sem conta conectada")
-            self._estado("Entre com sua conta Nexotool",
-                         f"O {self._programa} precisa de uma licença ativa na sua conta do site Nexotool. "
-                         "O site abre no navegador e você confirma um código.",
-                         "Entrar pelo navegador", self._entrar)
+            conta.setText("Sem licença")
+            self._estado("Ative a sua licença",
+                         f"Informe o e-mail da sua conta no site Nexotool e a chave do {self._programa}. "
+                         "A chave aparece em Minha conta, no site, depois que a licença é liberada com o cupom.",
+                         "Ativar", self._ativar, formulario=True)
             if st.codigo:
                 self._aviso(st.mensagem)
+            (self._chave if self._email.text() else self._email).setFocus()
         self._janela._mostrar_licenca(True)
 
     def _retomar(self):
-        self._conectando("Conectando…")
-        self._em_fundo(self.guarda.retomar)
+        self._ocupado("Conferindo a licença…")
+        self._em_fundo(lambda: self.guarda.retomar(revalidar_em_fundo=False))
 
-    def _sair(self):
-        self._conectando("Saindo da conta…")
-        self._em_fundo(self.guarda.sair)
-
-    def _entrar(self):
-        self._conectando("Pedindo o código ao servidor…")
-
-        def trabalho():
-            try:
-                self._sinais.pedido.emit(self.guarda.iniciar_login())
-            except licenca.ErroNpap as e:
-                self._sinais.falhou.emit("Sem comunicação com o servidor. Verifique a internet." if e.rede else e.mensagem)
-
-        self._em_fundo(trabalho)
-
-    def _falha_ao_comecar(self, texto: str):
-        self._estado("Não foi possível começar", texto, "Tentar de novo", self._entrar)
-
-    def _copiar(self, codigo: str):
-        QtWidgets.QApplication.clipboard().setText(codigo)
-        self._aviso("Código copiado.")
-
-    def _aguardar(self, pedido: licenca.PedidoLogin):
-        self._pedido = pedido
-        self._estado("Confirme no navegador",
-                     "O site da Nexotool abriu no navegador. Entre na sua conta, confira se o código abaixo "
-                     "é o mesmo e clique em Autorizar.",
-                     "Abrir o site de novo", lambda: licenca.abrir_no_navegador(pedido.verification_uri_complete),
-                     "Copiar código", lambda: self._copiar(pedido.user_code))
-        self._codigo.setText(pedido.user_code)
-        self._mostrar_codigo(True)
-        self._aviso("Aguardando a confirmação no site…")
-        licenca.abrir_no_navegador(pedido.verification_uri_complete)
-        espera = self._espera = threading.Event()
-
-        def trabalho():
-            st = self.guarda.concluir_login(pedido, espera)
-            self._pedido = None
-            self._espera = None
-            if st is not None:
-                self._sinais.situacao.emit(st)
-
-        self._em_fundo(trabalho)
+    def _ativar(self):
+        email, chave = self._email.text(), self._chave.text()
+        self._principal.setEnabled(False)
+        self._aviso("Ativando…")
+        self._em_fundo(lambda: self.guarda.ativar(email, chave))
 
 
 # ------------------------------------------------------------------ janela
@@ -695,8 +634,8 @@ class JanelaPadrao(QtWidgets.QWidget):
         return lay
 
     def exigir_licenca(self, produto: str) -> None:
-        """Só na versão Nexotool: cobre o menu e as páginas até a licença do site ficar ativa (login pelo
-        navegador, licença liberada por cupom). Na Datarestore não faz nada. Chame antes de mostrar a janela."""
+        """Só na versão Nexotool: cobre o menu e as páginas até a licença do site ficar ativa (e-mail e chave;
+        licença liberada por cupom). `produto` é o id do site. Na Datarestore não faz nada. Chame antes de mostrar."""
         if self.marca.id != "nexotool" or self._licenca is not None:
             return
         self._licenca = PainelLicenca(self, produto)
@@ -709,7 +648,7 @@ class JanelaPadrao(QtWidgets.QWidget):
         return self._licenca is None or self._licenca.guarda.autorizada
 
     @property
-    def guarda_licenca(self) -> licenca.GuardaLicenca | None:
+    def guarda_licenca(self) -> licenca.Licenca | None:
         return self._licenca.guarda if self._licenca else None
 
     def _mostrar_licenca(self, sim: bool) -> None:
