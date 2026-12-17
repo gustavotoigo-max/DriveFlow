@@ -1,41 +1,53 @@
-"""Licença dos programas Nexotool (sem Qt): conta do site, login pelo navegador e sessão única no servidor NPAPcore.
+"""Licença dos programas Nexotool (sem Qt): ativação com e-mail e chave no site Nexotool.
 
 Só a versão Nexotool pede licença (decisão de 16/12/2026); a Datarestore abre livre — veja `exigida()`.
-É a mesma lógica das bibliotecas C# (MarcaUi.WinForms/Nucleo/Licenca), com os mesmos textos e regras:
+Segue o contrato de ativação do site (win-portal, docs/CONTRATO-ATIVACAO.md), o mesmo dos outros
+programas da loja:
 
-- sem servidor na abertura = sem acesso (não há modo offline);
-- acesso renovado a cada `refresh_in` (5 min); vale `expires_in` (10 min) e nunca é prolongado localmente;
-- sem comunicação: o programa continua liberado só até o acesso vencer; depois bloqueia e segue tentando reconectar.
+- a pessoa obtém a licença no site (cupom cadastrado no ADM) e recebe uma chave WIN-XXXX-XXXX-XXXX-XXXX;
+- o programa pede e-mail e chave uma vez (`POST /api/ativar`) e guarda a resposta assinada (Ed25519)
+  em %LOCALAPPDATA%\\Nexotool\\Licencas\\<produto>.dat, cifrada com DPAPI;
+- a cada abertura confere a assinatura, o produto e o computador e revalida no site em segundo plano
+  (`POST /api/revalidar`); sem internet, continua liberado até `offline_max_days` (30) desde a última validação;
+- licença revogada, vencida ou removida do computador no site: bloqueia e pede a chave de novo.
 
-Endereço do servidor, nesta ordem: variável NEXOTOOL_SERVIDOR, arquivo %LOCALAPPDATA%\\<programa>\\servidor.txt
-ou `SERVIDOR_PADRAO`. A licença sai pelo site (cupom cadastrado no ADM).
+Endereço do site: variável NEXOTOOL_SITE ou `SITE`.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
+import platform
 import socket
 import sys
 import threading
-import time
 import urllib.error
 import urllib.request
 import uuid
 import webbrowser
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlparse
 
 from .marca import marca_atual
 
-#: Enquanto não há VPS, o servidor roda na VM publicada pelo Tailscale Funnel (o mesmo do FbRecovery).
-SERVIDOR_PADRAO = "https://npapcore.tailb8963f.ts.net/"
-#: Página da conta no site, para "Obter licença no site".
-SITE_CONTA = "https://win-portal.vercel.app/pt/conta"
-TEMPO_LIMITE = 20
+SITE = "https://win-portal.vercel.app"
+#: Identificador do contrato (o mesmo dos outros programas da loja; não muda).
+APP_ID = "com.winportal.windowssoftware"
+#: Chave pública Ed25519 do site (a mesma que assina as atualizações).
+CHAVE_PUBLICA_SITE = "MCowBQYDK2VwAyEAC+1kqNJbb/JCHz/x8RP64ch6D+J1jE/lTisaei7rPWs="
+TEMPO_LIMITE = 15
+DIAS_OFFLINE = 30
+#: Recusas da revalidação que encerram a licença neste computador (as demais são tratadas como falta de rede).
+RECUSAS_DEFINITIVAS = {
+    "LICENSE_REVOKED", "LICENSE_EXPIRED", "INVALID_LICENSE_STATUS", "INVALID_ACTIVATION", "MACHINE_MISMATCH",
+    "INVALID_EMAIL", "SOFTWARE_MISMATCH", "LICENSE_PRODUCT_MISSING", "LICENSE_APP_MISMATCH", "INVALID_SOFTWARE",
+}
+
+ATIVAR, AUTORIZADO, SEM_COMUNICACAO = "ativar", "autorizado", "sem_comunicacao"
 
 
 def exigida() -> bool:
@@ -43,39 +55,18 @@ def exigida() -> bool:
     return marca_atual() == "nexotool"
 
 
-def _pasta_usuario(programa: str) -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(base) / programa
+def site() -> str:
+    return (os.environ.get("NEXOTOOL_SITE") or SITE).rstrip("/")
 
 
-def interpretar(texto: str | None) -> str | None:
-    """Aceita "192.168.0.50:5080", "http://..." ou "https://...". Sempre termina com "/"."""
-    t = (texto or "").strip()
-    if not t:
-        return None
-    if "://" not in t:
-        t = "http://" + t
-    if not t.endswith("/"):
-        t += "/"
-    u = urlparse(t)
-    if u.scheme not in ("http", "https") or not u.netloc:
-        return None
-    return t
+def pagina_do_produto(produto: str) -> str:
+    """Página do programa no site (onde se obtém a licença com cupom)."""
+    return f"{site()}/pt/solucoes/{produto}"
 
 
-def servidor(programa: str) -> str:
-    u = interpretar(os.environ.get("NEXOTOOL_SERVIDOR"))
-    if u:
-        return u
-    try:
-        arq = _pasta_usuario(programa) / "servidor.txt"
-        if arq.is_file():
-            u = interpretar(arq.read_text(encoding="utf-8"))
-            if u:
-                return u
-    except OSError:
-        pass
-    return SERVIDOR_PADRAO
+def pagina_da_conta() -> str:
+    """Minha conta: mostra a chave e os computadores ativados."""
+    return f"{site()}/pt/dashboard"
 
 
 def abrir_no_navegador(url: str) -> None:
@@ -85,125 +76,28 @@ def abrir_no_navegador(url: str) -> None:
         pass
 
 
-# ------------------------------------------------------------------ cliente HTTP
-class ErroNpap(Exception):
-    """Erro devolvido pelo servidor NPAPcore (ou falha de rede, com codigo "NETWORK")."""
-
-    def __init__(self, status: int, codigo: str, mensagem: str):
-        super().__init__(mensagem)
-        self.status, self.codigo, self.mensagem = status, codigo, mensagem
-
-    @property
-    def rede(self) -> bool:
-        return self.codigo == "NETWORK"
+# ------------------------------------------------------------------ assinatura
+def json_canonico(dado) -> bytes:
+    """Igual ao canonicalJson do site: chaves ordenadas, sem espaços, sem escapar acentos."""
+    return json.dumps(dado, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-@dataclass(frozen=True)
-class PedidoLogin:
-    device_code: str
-    user_code: str
-    verification_uri: str
-    verification_uri_complete: str
-    expires_in: int
-    interval: int
+def assinatura_valida(licenca: dict, assinatura_b64: str, chave_b64: str | None = None) -> bool:
+    try:
+        from cryptography.hazmat.primitives.serialization import load_der_public_key
+
+        chave = load_der_public_key(base64.b64decode(chave_b64 or CHAVE_PUBLICA_SITE))
+        chave.verify(base64.b64decode(assinatura_b64), json_canonico(licenca))
+        return True
+    except Exception:
+        return False
 
 
-@dataclass(frozen=True)
-class Tokens:
-    access_token: str
-    expires_in: int
-    refresh_token: str
-    refresh_in: int
-
-
-@dataclass(frozen=True)
-class Sessao:
-    session_id: str
-    generation: int
-    heartbeat_interval: int
-
-
-@dataclass(frozen=True)
-class Conflito:
-    device_label: str | None
-    since: str | None
-
-
-class ClienteNpap:
-    """Chamadas HTTP ao servidor NPAPcore (API v1). Sem estado: quem guarda tokens é a `GuardaLicenca`."""
-
-    def __init__(self, base: str, produto: str, versao: str):
-        self.base, self.produto, self.versao = base, produto, versao
-        self.ultimo_conflito: Conflito | None = None
-
-    def pedir_codigo(self, aparelho: str, rotulo: str | None) -> PedidoLogin:
-        r = self._enviar("api/v1/auth/device", {"product_id": self.produto, "device_id": aparelho,
-                                                "device_label": rotulo, "client_version": self.versao})
-        return PedidoLogin(r["device_code"], r["user_code"], r["verification_uri"],
-                           r.get("verification_uri_complete") or r["verification_uri"],
-                           int(r["expires_in"]), int(r.get("interval", 5)))
-
-    def consultar_token(self, device_code: str, aparelho: str) -> Tokens:
-        return self._tokens(self._enviar("api/v1/auth/token", {"device_code": device_code, "device_id": aparelho}))
-
-    def renovar(self, refresh: str, aparelho: str) -> Tokens:
-        return self._tokens(self._enviar("api/v1/auth/refresh", {"refresh_token": refresh, "device_id": aparelho}))
-
-    def sair(self, acesso: str, tempo: float = 5) -> None:
-        self._enviar("api/v1/auth/logout", None, acesso, tempo)
-
-    def abrir_sessao(self, acesso: str) -> Sessao:
-        r = self._enviar("api/v1/sessions", None, acesso)
-        return Sessao(str(r["session_id"]), int(r["generation"]), int(r.get("heartbeat_interval", 60)))
-
-    def sinal_de_vida(self, acesso: str, s: Sessao) -> None:
-        self._enviar(f"api/v1/sessions/{s.session_id}/heartbeat", {"generation": s.generation}, acesso)
-
-    def fechar_sessao(self, acesso: str, s: Sessao, tempo: float = 3) -> None:
-        self._enviar(f"api/v1/sessions/{s.session_id}/close", {"generation": s.generation}, acesso, tempo)
-
-    @staticmethod
-    def _tokens(r: dict) -> Tokens:
-        return Tokens(r["access_token"], int(r["expires_in"]), r["refresh_token"], int(r.get("refresh_in", 300)))
-
-    def _enviar(self, caminho: str, corpo: dict | None, acesso: str | None = None, tempo: float = TEMPO_LIMITE):
-        dados = None if corpo is None else json.dumps({k: v for k, v in corpo.items() if v is not None}).encode()
-        req = urllib.request.Request(self.base + caminho, data=dados if dados is not None else b"", method="POST")
-        req.add_header("User-Agent", f"{self.produto}/{self.versao}")
-        req.add_header("Accept", "application/json")
-        if dados is not None:
-            req.add_header("Content-Type", "application/json")
-        if acesso:
-            req.add_header("Authorization", "Bearer " + acesso)
-        try:
-            with urllib.request.urlopen(req, timeout=tempo) as resp:
-                texto = resp.read().decode("utf-8", "replace")
-                return json.loads(texto) if texto.strip() else None
-        except urllib.error.HTTPError as e:
-            texto = e.read().decode("utf-8", "replace")
-            codigo, mensagem = f"HTTP_{e.code}", f"Erro {e.code} do servidor."
-            try:
-                d = json.loads(texto)
-                codigo = d.get("code") or codigo
-                mensagem = d.get("message") or mensagem
-                if codigo == "SESSION_ALREADY_ACTIVE":
-                    self.ultimo_conflito = Conflito(d.get("device_label"), d.get("since"))
-            except (ValueError, AttributeError):
-                pass  # corpo não-JSON (proxy, página de erro): fica o código HTTP
-            if e.code >= 500:  # servidor fora do ar ou com erro interno: temporário
-                codigo = "NETWORK"
-            raise ErroNpap(e.code, codigo, mensagem) from None
-        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
-            motivo = getattr(e, "reason", e)
-            raise ErroNpap(0, "NETWORK", f"Sem comunicação com o servidor: {motivo}") from None
-
-
-# ------------------------------------------------------------------ computador e acesso salvo
-def identidade_aparelho(produto: str, programa: str) -> tuple[str, str]:
-    """(id, rótulo). O servidor guarda só o SHA-256. Base: MachineGuid do Windows, combinado com o produto."""
-    bruto = _machine_guid() or _id_substituto(programa)
-    ident = hashlib.sha256(f"npap|{produto}|{bruto}".encode()).hexdigest()
-    return ident, socket.gethostname()
+# ------------------------------------------------------------------ computador
+def id_do_computador() -> str:
+    """SHA-256 do MachineGuid do Windows (o site guarda só este valor)."""
+    bruto = _machine_guid() or _id_substituto()
+    return hashlib.sha256(f"{APP_ID}|{bruto}".encode()).hexdigest()
 
 
 def _machine_guid() -> str | None:
@@ -221,8 +115,8 @@ def _machine_guid() -> str | None:
     return None
 
 
-def _id_substituto(programa: str) -> str:
-    arq = _pasta_usuario(programa) / "aparelho.id"
+def _id_substituto() -> str:
+    arq = _pasta_licencas() / "computador.id"
     try:
         if arq.is_file():
             return arq.read_text().strip()
@@ -234,39 +128,47 @@ def _id_substituto(programa: str) -> str:
         return socket.gethostname()
 
 
-class ArmazemToken:
-    """Refresh token em %LOCALAPPDATA%\\<programa>\\sessao.dat, cifrado com DPAPI (só o mesmo usuário do Windows lê).
-    Fora do Windows fica só na memória."""
+def _pasta_licencas() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "Nexotool" / "Licencas"
 
-    def __init__(self, programa: str, arquivo: Path | None = None):
-        self._arquivo = arquivo or (_pasta_usuario(programa) / "sessao.dat")
-        self._entropia = f"{programa}|NPAPcore|refresh-token|v1".encode()
-        self._memoria: str | None = None
 
-    def carregar(self) -> str | None:
-        if sys.platform != "win32":
-            return self._memoria
+def _sistema() -> dict:
+    return {"os": platform.platform(), "arch": platform.machine(), "python": platform.python_version()}
+
+
+# ------------------------------------------------------------------ arquivo local
+class ArquivoLicenca:
+    """Resposta assinada do site, cifrada com DPAPI no Windows (só o mesmo usuário lê)."""
+
+    def __init__(self, produto: str, arquivo: Path | None = None):
+        self.caminho = arquivo or (_pasta_licencas() / f"{produto}.dat")
+        self._entropia = f"Nexotool|{produto}|licenca|v1".encode()
+
+    def carregar(self) -> dict | None:
         try:
-            if not self._arquivo.is_file():
+            if not self.caminho.is_file():
                 return None
-            return _dpapi(self._arquivo.read_bytes(), self._entropia, proteger=False).decode()
+            dados = self.caminho.read_bytes()
+            if sys.platform == "win32":
+                dados = _dpapi(dados, self._entropia, proteger=False)
+            valor = json.loads(dados.decode("utf-8"))
+            return valor if isinstance(valor, dict) else None
         except Exception:
-            self.limpar()  # corrompido ou de outro usuário: pede login de novo
-            return None
+            return None  # corrompido ou de outro usuário: pede a chave de novo
 
-    def salvar(self, refresh: str) -> None:
-        if sys.platform != "win32":
-            self._memoria = refresh
-            return
-        self._arquivo.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._arquivo.with_suffix(".tmp")
-        tmp.write_bytes(_dpapi(refresh.encode(), self._entropia, proteger=True))
-        os.replace(tmp, self._arquivo)
+    def salvar(self, resposta: dict) -> None:
+        dados = json.dumps(resposta, ensure_ascii=False).encode("utf-8")
+        if sys.platform == "win32":
+            dados = _dpapi(dados, self._entropia, proteger=True)
+        self.caminho.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.caminho.with_suffix(".tmp")
+        tmp.write_bytes(dados)
+        os.replace(tmp, self.caminho)
 
-    def limpar(self) -> None:
-        self._memoria = None
+    def apagar(self) -> None:
         try:
-            self._arquivo.unlink(missing_ok=True)
+            self.caminho.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -287,7 +189,6 @@ def _dpapi(dados: bytes, entropia: bytes, proteger: bool) -> bytes:
     saida = BLOB()
     crypt = ctypes.windll.crypt32
     f = crypt.CryptProtectData if proteger else crypt.CryptUnprotectData
-    # CRYPTPROTECT_UI_FORBIDDEN; escopo do usuário atual
     if not f(ctypes.byref(entrada), None, ctypes.byref(ent), None, None, 0x1, ctypes.byref(saida)):
         raise OSError("DPAPI falhou")
     try:
@@ -296,10 +197,84 @@ def _dpapi(dados: bytes, entropia: bytes, proteger: bool) -> bytes:
         ctypes.windll.kernel32.LocalFree(saida.pbData)
 
 
-# ------------------------------------------------------------------ guarda
-ENTRAR, AUTORIZADO, SEM_COMUNICACAO, CONFLITO, NEGADO = "entrar", "autorizado", "sem_comunicacao", "conflito", "negado"
+# ------------------------------------------------------------------ site
+class SemComunicacao(Exception):
+    """Sem internet, site fora do ar ou resposta inesperada (tentar de novo depois)."""
 
 
+class Recusa(Exception):
+    """O site respondeu e recusou (chave errada, revogada, limite de computadores...)."""
+
+    def __init__(self, codigo: str, mensagem: str):
+        super().__init__(mensagem)
+        self.codigo, self.mensagem = codigo, mensagem
+
+
+def _datas(texto) -> datetime | None:
+    if not texto:
+        return None
+    try:
+        d = datetime.fromisoformat(str(texto).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+MENSAGENS = {
+    "INVALID_LICENSE_KEY": "Chave não encontrada. Confira a chave em Minha conta, no site.",
+    "INVALID_EMAIL": "Este e-mail não é o da licença. Use o e-mail da sua conta no site.",
+    "INVALID_SOFTWARE": "Esta chave é de outro programa.",
+    "SOFTWARE_MISMATCH": "Esta chave é de outro programa.",
+    "LICENSE_PRODUCT_MISSING": "Esta chave é de outro programa.",
+    "LICENSE_APP_MISMATCH": "Esta chave é de outro programa.",
+    "LICENSE_REVOKED": "Esta licença foi cancelada.",
+    "LICENSE_EXPIRED": "Esta licença venceu. Obtenha uma nova no site.",
+    "INVALID_LICENSE_STATUS": "Esta licença não está ativa.",
+    "ACTIVATION_LIMIT_REACHED": "A licença já está ativada no número máximo de computadores. "
+                                "Libere um computador em Minha conta, no site.",
+    "INVALID_ACTIVATION": "A ativação deste computador foi removida no site. Ative de novo.",
+    "MACHINE_MISMATCH": "A licença pertence a outro computador.",
+}
+
+
+class ClienteSite:
+    """Chamadas ao site (sem estado)."""
+
+    def __init__(self, base: str | None = None):
+        self.base = (base or site()).rstrip("/")
+
+    def ativar(self, corpo: dict) -> dict:
+        return self._enviar("/api/ativar", corpo)
+
+    def revalidar(self, corpo: dict) -> dict:
+        return self._enviar("/api/revalidar", corpo)
+
+    def _enviar(self, caminho: str, corpo: dict) -> dict:
+        req = urllib.request.Request(self.base + caminho, data=json.dumps(corpo).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json",
+                                              "User-Agent": "marca-ui-licenca"})
+        try:
+            with urllib.request.urlopen(req, timeout=TEMPO_LIMITE) as resp:
+                texto = resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code >= 500:
+                raise SemComunicacao(f"O site respondeu com erro {e.code}.") from None
+            texto = e.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError) as e:
+            raise SemComunicacao(str(getattr(e, "reason", e))) from None
+        try:
+            r = json.loads(texto)
+        except ValueError:
+            raise SemComunicacao("Resposta inesperada do site.") from None
+        if not isinstance(r, dict):
+            raise SemComunicacao("Resposta inesperada do site.")
+        if not r.get("ok"):
+            codigo = str(r.get("code") or "DENIED")
+            raise Recusa(codigo, MENSAGENS.get(codigo) or str(r.get("message") or "O site recusou a licença."))
+        return r
+
+
+# ------------------------------------------------------------------ licença
 @dataclass(frozen=True)
 class Situacao:
     estado: str
@@ -307,253 +282,163 @@ class Situacao:
     codigo: str | None = None
 
 
-class GuardaLicenca:
-    """Mantém o programa autorizado: login pelo navegador, sessão única, sinal de vida e renovação do acesso.
-    `ao_mudar(situacao)` é chamado de outra thread (a interface precisa repassar para a thread da tela)."""
+class Licenca:
+    """Mantém o programa liberado. `ao_mudar(situacao)` pode ser chamado de outra thread
+    (a interface precisa repassar para a thread da tela)."""
 
-    MARGEM = 15
-    REPETIR = 5
-
-    def __init__(self, cliente: ClienteNpap, armazem: ArmazemToken, aparelho: tuple[str, str], programa: str,
-                 relogio: Callable[[], float] = time.monotonic):
-        self._api, self._armazem, self._programa, self._agora = cliente, armazem, programa, relogio
-        self._aparelho, self._rotulo = aparelho
+    def __init__(self, produto: str, programa: str, versao: str, cliente: ClienteSite | None = None,
+                 arquivo: ArquivoLicenca | None = None, computador: str | None = None,
+                 agora: Callable[[], datetime] | None = None, chave_publica: str | None = None):
+        self.produto, self.programa, self.versao = produto, programa, versao
+        self._site = cliente or ClienteSite()
+        self._arquivo = arquivo or ArquivoLicenca(produto)
+        self._computador = computador or id_do_computador()
+        self._agora = agora or (lambda: datetime.now(timezone.utc))
+        self._chave = chave_publica
         self._trava = threading.RLock()
-        self._acesso: str | None = None
-        self._vence = 0.0
-        self._renovar_em = 0.0
-        self._sessao: Sessao | None = None
-        self._parar: threading.Event | None = None
-        self._ciclo: threading.Thread | None = None
-        self.situacao = Situacao(ENTRAR, "Entre com sua conta.")
+        self._resposta: dict | None = None
+        self.situacao = Situacao(ATIVAR, "Informe o e-mail e a chave da licença.")
         self.ao_mudar: Callable[[Situacao], None] | None = None
 
+    # consulta
     @property
     def autorizada(self) -> bool:
-        return (self.situacao.estado in (AUTORIZADO, SEM_COMUNICACAO) and self._sessao is not None
-                and self._agora() < self._vence)
+        return self.situacao.estado == AUTORIZADO
 
     @property
-    def liberada_por(self) -> float:
-        """Segundos de autorização que ainda restam (só faz sentido sem comunicação)."""
-        return max(0.0, self._vence - self._agora()) if self._sessao else 0.0
+    def email(self) -> str | None:
+        lic = (self._resposta or {}).get("license") or {}
+        return lic.get("email")
 
-    # entrada
-    def retomar(self) -> Situacao:
-        """Tenta entrar sozinho com o acesso salvo da última vez. Também serve para "Tentar de novo"."""
-        self._parar_ciclo()
+    # abertura
+    def retomar(self, revalidar_em_fundo: bool = True) -> Situacao:
+        """Confere a licença salva. Dentro do prazo offline libera na hora e revalida no site em segundo plano;
+        fora do prazo, só libera se o site confirmar. Também serve para "Tentar de novo"."""
         with self._trava:
-            refresh = self._armazem.carregar()
-            if refresh is None:
-                return self._definir(ENTRAR, "Entre com sua conta pelo navegador.")
-            try:
-                self._aceitar(self._api.renovar(refresh, self._aparelho))
-            except ErroNpap as e:
-                if e.rede:
-                    return self._definir(SEM_COMUNICACAO,
-                                         "Sem comunicação com o servidor. Verifique a internet e tente de novo.", e.codigo)
-                return self._falha(e)
-            return self._abrir_e_iniciar()
+            resposta = self._arquivo.carregar()
+            if resposta is None:
+                return self._definir(ATIVAR, "Informe o e-mail e a chave da licença.")
+            erro = self._conferir(resposta)
+            if erro:
+                self._arquivo.apagar()
+                return self._definir(ATIVAR, erro, "LOCAL")
+            self._resposta = resposta
+            if self._dentro_do_prazo(resposta):
+                st = self._definir(AUTORIZADO, "Licença ativa.")
+                if revalidar_em_fundo:
+                    threading.Thread(target=self.revalidar, daemon=True, name="licenca").start()
+                    return st
+        return self.revalidar()
 
-    def iniciar_login(self) -> PedidoLogin:
-        """Passo 1 do login: pede o código que a pessoa confirma no site."""
-        return self._api.pedir_codigo(self._aparelho, self._rotulo)
-
-    def concluir_login(self, pedido: PedidoLogin, cancelar: threading.Event | None = None) -> Situacao | None:
-        """Passo 2: aguarda a confirmação no site e abre a sessão. None se cancelado."""
-        self._parar_ciclo()
-        cancelar = cancelar or threading.Event()
-        intervalo = max(1, pedido.interval)
-        limite = self._agora() + pedido.expires_in
-        while self._agora() < limite:
-            if cancelar.wait(intervalo):
-                return None
-            try:
-                tokens = self._api.consultar_token(pedido.device_code, self._aparelho)
-            except ErroNpap as e:
-                if e.codigo in ("AUTHORIZATION_PENDING", "NETWORK"):
-                    continue
-                if e.codigo == "SLOW_DOWN":
-                    intervalo += 5
-                    continue
-                if e.codigo in ("EXPIRED_TOKEN", "INVALID_DEVICE_CODE"):
-                    return self._definir(ENTRAR, "O código expirou. Clique em Entrar pelo navegador de novo.", e.codigo)
-                if e.codigo == "ACCESS_DENIED":
-                    return self._definir(ENTRAR, "O login foi recusado no site.", e.codigo)
-                return self._falha(e)
-            with self._trava:
-                self._aceitar(tokens)
-                return self._abrir_e_iniciar()
-        return self._definir(ENTRAR, "O código expirou. Clique em Entrar pelo navegador de novo.", "EXPIRED_TOKEN")
-
-    # saída
-    def sair(self) -> None:
-        """Sair da conta neste computador: revoga o acesso no servidor e apaga o acesso salvo."""
-        self._parar_ciclo()
+    def revalidar(self) -> Situacao:
         with self._trava:
-            if self._acesso:
-                try:
-                    self._api.sair(self._acesso)
-                except ErroNpap:
-                    pass  # sem rede: o acesso vence sozinho
-            self._armazem.limpar()
+            resposta = self._resposta
+            if resposta is None:
+                return self.situacao
+            lic = resposta.get("license") or {}
+            corpo = {"license_id": lic.get("license_id"), "activation_id": lic.get("activation_id"),
+                     "software": self.produto, "email": lic.get("email"), "machine_id": self._computador,
+                     "software_version": self.versao, "system_info": _sistema()}
+            try:
+                nova = self._site.revalidar(corpo)
+            except SemComunicacao:
+                if self._dentro_do_prazo(resposta):
+                    return self._definir(AUTORIZADO, "Licença ativa (sem conferir no site agora).")
+                return self._definir(SEM_COMUNICACAO, "Conecte-se à internet para confirmar a licença "
+                                                      f"(fica liberada por até {DIAS_OFFLINE} dias sem internet).")
+            except Recusa as e:
+                if e.codigo in RECUSAS_DEFINITIVAS:
+                    self._esquecer()
+                    return self._definir(ATIVAR, e.mensagem, e.codigo)
+                return self._definir(AUTORIZADO if self._dentro_do_prazo(resposta) else SEM_COMUNICACAO,
+                                     e.mensagem, e.codigo)
+            erro = self._conferir(nova, email=lic.get("email"))
+            if erro:
+                return self._definir(SEM_COMUNICACAO if not self._dentro_do_prazo(resposta) else AUTORIZADO, erro)
+            self._arquivo.salvar(nova)
+            self._resposta = nova
+            return self._definir(AUTORIZADO, "Licença ativa.")
+
+    def ativar(self, email: str, chave: str) -> Situacao:
+        """Primeira ativação neste computador (precisa de internet)."""
+        email, chave = (email or "").strip().lower(), (chave or "").strip().upper()
+        if "@" not in email or "." not in email.split("@")[-1]:
+            return self._definir(ATIVAR, "Informe um e-mail válido.", "EMAIL")
+        if not chave:
+            return self._definir(ATIVAR, "Informe a chave da licença.", "CHAVE")
+        corpo = {"app_id": APP_ID, "software": self.produto, "email": email, "license_key": chave,
+                 "machine_id": self._computador, "machine_name": socket.gethostname(),
+                 "software_version": self.versao, "system_info": _sistema()}
+        with self._trava:
+            try:
+                resposta = self._site.ativar(corpo)
+            except SemComunicacao:
+                return self._definir(ATIVAR, "Sem comunicação com o site. Verifique a internet e tente de novo.",
+                                     "NETWORK")
+            except Recusa as e:
+                return self._definir(ATIVAR, e.mensagem, e.codigo)
+            erro = self._conferir(resposta, email=email)
+            if erro:
+                return self._definir(ATIVAR, erro, "LOCAL")
+            self._arquivo.salvar(resposta)
+            self._resposta = resposta
+            return self._definir(AUTORIZADO, "Licença ativada.")
+
+    def remover(self) -> None:
+        """Esquece a licença neste computador (para usar outra chave). A ativação continua no site."""
+        with self._trava:
             self._esquecer()
-            self._definir(ENTRAR, "Você saiu da conta.")
+            self._definir(ATIVAR, "Informe o e-mail e a chave da licença.")
 
     def fechar(self) -> None:
-        """Ao fechar o programa: encerra a sessão (libera a conta) e mantém o acesso salvo."""
-        self._parar_ciclo()
-        with self._trava:
-            if self._acesso and self._sessao:
-                try:
-                    self._api.fechar_sessao(self._acesso, self._sessao)
-                except ErroNpap:
-                    pass
-            self._sessao = None
+        """Nada a encerrar no site (mantido por compatibilidade com a janela)."""
 
-    # ciclo
-    def _aceitar(self, t: Tokens) -> None:
-        self._acesso = t.access_token
-        self._armazem.salvar(t.refresh_token)
+    # regras
+    def _conferir(self, resposta: dict, email: str | None = None) -> str | None:
+        """Mensagem do problema, ou None se a resposta assinada vale para este produto e computador."""
+        lic, assinatura = resposta.get("license"), resposta.get("signature")
+        if not resposta.get("ok") or str(resposta.get("status")).upper() != "ACTIVE" or not isinstance(lic, dict) \
+                or not isinstance(assinatura, str):
+            return "Licença inválida. Ative de novo."
+        if not assinatura_valida(lic, assinatura, self._chave):
+            return "Licença inválida ou corrompida. Ative de novo."
+        if lic.get("app_id") != APP_ID or lic.get("product_id") != self.produto:
+            return "Esta licença é de outro programa."
+        if lic.get("machine_id") != self._computador:
+            return "A licença pertence a outro computador. Ative de novo."
+        if email and str(lic.get("email") or "").lower() != email.lower():
+            return "O e-mail não corresponde à licença."
+        if lic.get("revoked") or str(lic.get("status")).upper() == "REVOKED":
+            return MENSAGENS["LICENSE_REVOKED"]
+        vence = _datas(lic.get("expires_at_utc"))
+        if vence and vence < self._agora():
+            return MENSAGENS["LICENSE_EXPIRED"]
+        return None
+
+    def _dentro_do_prazo(self, resposta: dict) -> bool:
+        lic = resposta.get("license") or {}
+        if not lic.get("offline_allowed", True):
+            return False
+        ref = _datas(lic.get("last_validation_utc") or lic.get("last_server_validation_utc") or lic.get("issued_at_utc"))
+        if ref is None:
+            return False
+        try:
+            dias = int(lic.get("offline_max_days", DIAS_OFFLINE))
+        except (TypeError, ValueError):
+            dias = DIAS_OFFLINE
         agora = self._agora()
-        self._vence = agora + t.expires_in - self.MARGEM
-        self._renovar_em = agora + max(5, t.refresh_in)
+        return ref - timedelta(days=1) <= agora <= ref + timedelta(days=max(0, dias))
 
     def _esquecer(self) -> None:
-        self._acesso, self._sessao, self._vence, self._renovar_em = None, None, 0.0, 0.0
-
-    def _abrir_e_iniciar(self) -> Situacao:
-        st = self._tentar_abrir()
-        if st.estado in (AUTORIZADO, SEM_COMUNICACAO):
-            self._iniciar_ciclo()
-        return st
-
-    def _tentar_abrir(self) -> Situacao:
-        try:
-            self._sessao = self._api.abrir_sessao(self._acesso or "")
-            return self._definir(AUTORIZADO, "Conectado. Licença ativa.")
-        except ErroNpap as e:
-            self._sessao = None
-            if e.codigo == "SESSION_ALREADY_ACTIVE":
-                c = self._api.ultimo_conflito
-                onde = f" no computador {c.device_label}" if c and c.device_label else ""
-                desde = ""
-                if c and c.since:
-                    try:
-                        desde = " desde " + datetime.fromisoformat(c.since.replace("Z", "+00:00")).astimezone().strftime("%d/%m %H:%M")
-                    except ValueError:
-                        pass
-                return self._definir(CONFLITO, f"Sua conta já está em uso{onde}{desde}. Feche o programa lá "
-                                               "(ou aguarde até 30 min se ele travou) e tente de novo.", e.codigo)
-            if e.rede:
-                return self._definir(SEM_COMUNICACAO, "Sem comunicação com o servidor. Tentando reconectar…", e.codigo)
-            return self._falha(e)
-
-    def _iniciar_ciclo(self) -> None:
-        parar = threading.Event()
-        self._parar = parar
-
-        def girar():
-            while True:
-                espera = (max(1, self._sessao.heartbeat_interval)
-                          if self._sessao and self.situacao.estado == AUTORIZADO else self.REPETIR)
-                if parar.wait(espera):
-                    return
-                with self._trava:
-                    if parar.is_set():
-                        return
-                    try:
-                        if not self._volta():
-                            return
-                    except Exception as e:  # noqa: BLE001 - falha inesperada não derruba o programa
-                        self._definir(SEM_COMUNICACAO, f"Falha inesperada: {e}", "CLIENT_ERROR")
-
-        self._ciclo = threading.Thread(target=girar, daemon=True, name="licenca")
-        self._ciclo.start()
-
-    def _parar_ciclo(self) -> None:
-        parar, ciclo = self._parar, self._ciclo
-        self._parar = self._ciclo = None
-        if parar:
-            parar.set()
-        if ciclo and ciclo is not threading.current_thread():
-            ciclo.join(timeout=25)
-
-    def _volta(self) -> bool:
-        """Uma volta do ciclo. False quando chegou a um estado que exige ação da pessoa."""
-        agora = self._agora()
-        if agora >= self._renovar_em or agora >= self._vence:
-            refresh = self._armazem.carregar()
-            if refresh is None:
-                self._esquecer()
-                self._definir(ENTRAR, "Entre com sua conta pelo navegador.")
-                return False
-            try:
-                self._aceitar(self._api.renovar(refresh, self._aparelho))
-            except ErroNpap as e:
-                if e.rede:
-                    self._sem_comunicacao()
-                    return True
-                self._falha(e)
-                return False
-        if self._sessao is None:
-            st = self._tentar_abrir()
-            if st.estado == SEM_COMUNICACAO:
-                self._sem_comunicacao()
-            return st.estado in (AUTORIZADO, SEM_COMUNICACAO)
-        try:
-            self._api.sinal_de_vida(self._acesso or "", self._sessao)
-            if self.situacao.estado != AUTORIZADO:
-                self._definir(AUTORIZADO, "Conectado. Licença ativa.")
-            return True
-        except ErroNpap as e:
-            if e.rede:
-                self._sem_comunicacao()
-                return True
-            if e.codigo in ("STALE_GENERATION", "SESSION_CLOSED", "NO_SESSION", "SESSION_BUSY"):
-                self._sessao = None  # a próxima volta reabre
-                return True
-            if e.codigo == "UNAUTHORIZED":
-                self._renovar_em = 0.0  # acesso venceu: renova na próxima volta
-                return True
-            self._falha(e)
-            return False
-
-    def _sem_comunicacao(self) -> None:
-        resta = self.liberada_por
-        self._definir(SEM_COMUNICACAO,
-                      f"Sem comunicação com o servidor. Liberado por mais {int(-(-resta // 60))} min; tentando reconectar…"
-                      if resta > 0 else "Sem comunicação com o servidor. Operações bloqueadas até reconectar…", "NETWORK")
-
-    def _falha(self, e: ErroNpap) -> Situacao:
-        c = e.codigo
-        if c == "CLIENT_TOO_OLD":
-            return self._definir(NEGADO, e.mensagem, c)
-        self._armazem.limpar()
-        self._esquecer()
-        if c in ("NO_LICENSE", "LICENSE_INVALID"):
-            return self._definir(NEGADO, f"Esta conta não tem licença ativa do {self._programa}.", c)
-        if c == "DEVICE_LIMIT_REACHED":
-            return self._definir(NEGADO, "A licença já está no limite de computadores. "
-                                         "Fale com o suporte para liberar um computador.", c)
-        if c == "DEVICE_REVOKED":
-            return self._definir(NEGADO, "Este computador foi bloqueado para a sua conta.", c)
-        if c == "REFRESH_TOKEN_REUSED":
-            return self._definir(ENTRAR, "Acesso encerrado por segurança. Entre de novo pelo navegador.", c)
-        return self._definir(ENTRAR, "Sua sessão foi encerrada ou expirou. Entre de novo pelo navegador.", c)
+        self._arquivo.apagar()
+        self._resposta = None
 
     def _definir(self, estado: str, mensagem: str, codigo: str | None = None) -> Situacao:
-        st = Situacao(estado, mensagem, codigo)
-        self.situacao = st
+        self.situacao = Situacao(estado, mensagem, codigo)
         if self.ao_mudar:
-            try:
-                self.ao_mudar(st)
-            except Exception:
-                pass  # falha de quem escuta não derruba o ciclo
-        return st
+            self.ao_mudar(self.situacao)
+        return self.situacao
 
 
-def criar(produto: str, programa: str, versao: str) -> GuardaLicenca:
-    """Guarda de licença do programa. produto = id do produto no site (lib/products.js) e em npap.product."""
-    return GuardaLicenca(ClienteNpap(servidor(programa), produto, versao), ArmazemToken(programa),
-                         identidade_aparelho(produto, programa), programa)
+def criar(produto: str, programa: str, versao: str) -> Licenca:
+    return Licenca(produto, programa, versao)
