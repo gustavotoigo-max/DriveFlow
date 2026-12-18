@@ -1,5 +1,6 @@
 @echo off
 rem Uso: Compilar.bat [datarestore|nexotool]   (padrao: datarestore, a versao publicada neste repositorio)
+rem Publicar: nao publique a mao; use Actions > Publicar no site Nexotool (publica as duas marcas, ver CLAUDE.md).
 rem As duas versoes fazem exatamente o mesmo; muda so a identidade visual, a licenca (so Nexotool)
 rem e o canal de atualizacao (Nexotool pelo site; Datarestore pelos releases deste repositorio).
 cd /d "%~dp0"

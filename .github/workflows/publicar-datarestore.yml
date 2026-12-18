@@ -1,0 +1,103 @@
+# Publica a versão Datarestore do DriveFlow (fora do site Nexotool), sempre junto com a Nexotool: release "vX.Y.Z"
+# NESTE repositório com DriveFlow-vX.Y.Z-pasta.zip e DriveFlow-vX.Y.Z-portatil.exe (é daqui que a Datarestore se
+# atualiza sozinha: driveflow/updater.py) e o instalador DriveFlow-Datarestore-Setup.exe.
+# Roda sozinho no fim de "Publicar no site Nexotool" (job datarestore): uma publicação sempre gera as duas marcas.
+# Também roda à mão (Actions > Publicar versão Datarestore > Run workflow, marcando "publicar"). Sem marcar, e nos
+# pull requests que mudam este arquivo, só gera os arquivos como artefato, para conferir. Usa o token do próprio workflow.
+name: Publicar versão Datarestore
+on:
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar (sem marcar, só gera os arquivos para conferir)"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      publicar:
+        description: "Publicar (chamado pela publicação Nexotool)"
+        type: boolean
+        default: false
+  pull_request:
+    paths: [".github/workflows/publicar-datarestore.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  datarestore:
+    runs-on: windows-2022
+    concurrency: publicar-datarestore
+    env:
+      NOME: "DriveFlow"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Versão (driveflow/version.py)
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content driveflow/version.py -Raw), "__version__ = '(\d+\.\d+\.\d+)'").Groups[1].Value
+          if (-not $v) { throw "__version__ não encontrada em driveflow/version.py" }
+          "VERSAO=$v" >> $env:GITHUB_ENV
+      - name: Dependências e Inno Setup
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements-monitoring.txt pytest pyinstaller
+          choco install innosetup -y --no-progress
+      - name: Testes (marca Datarestore)
+        shell: pwsh
+        run: |
+          $env:MARCA = "datarestore"
+          python -m pytest -q tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Cliente OAuth do Google (segredo DRIVEFLOW_OAUTH_CLIENT, nunca no Git)
+        shell: pwsh
+        env:
+          OAUTH: ${{ secrets.DRIVEFLOW_OAUTH_CLIENT }}
+        run: |
+          if ($env:OAUTH) { [IO.File]::WriteAllText("$PWD/driveflow/oauth_client.json", $env:OAUTH); "Cliente OAuth incluído." }
+          else { "AVISO: sem o segredo DRIVEFLOW_OAUTH_CLIENT; o programa pedirá o JSON OAuth ao conectar." }
+      - name: Programa em pasta, portátil e instalador
+        shell: pwsh
+        run: |
+          python -m marca_ui.definir_marca datarestore
+          python -m PyInstaller --noconfirm DriveFlow.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force publicar | Out-Null
+          Compress-Archive -Path "dist/DriveFlow/*" -DestinationPath "publicar/DriveFlow-v$env:VERSAO-pasta.zip" -Force
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSAO" "/DMyAppMarca=datarestore" DriveFlow.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "dist/installer/DriveFlow-datarestore-Setup-$env:VERSAO.exe" "publicar/DriveFlow-Datarestore-Setup.exe"
+          $env:DRIVEFLOW_ONEFILE = "1"
+          python -m PyInstaller --noconfirm DriveFlow.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item "dist/DriveFlow-v$env:VERSAO-portatil.exe" "publicar/"
+          Remove-Item driveflow/oauth_client.json -ErrorAction SilentlyContinue
+      - name: Conferir os arquivos
+        shell: pwsh
+        run: |
+          foreach ($f in "DriveFlow-v$env:VERSAO-pasta.zip", "DriveFlow-v$env:VERSAO-portatil.exe", "DriveFlow-Datarestore-Setup.exe") {
+            $p = "publicar/$f"
+            if (-not (Test-Path $p)) { throw "Arquivo não gerado: $p" }
+            "$f : $((Get-Item $p).Length) bytes, SHA-256 $((Get-FileHash $p).Hash)"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DriveFlow-datarestore
+          path: publicar/
+      - name: Publicar neste repositório (atualização automática)
+        if: inputs.publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:VERSAO -notmatch '^\d+\.\d+\.\d+$') { throw "A versão $env:VERSAO não é X.Y.Z: versão de teste não é publicada." }
+          $tag = "v$env:VERSAO"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) { "A versão $tag já está publicada: nada a fazer."; exit 0 }
+          gh release create $tag (Get-ChildItem publicar).FullName --repo $env:GITHUB_REPOSITORY --latest `
+            --title "$env:NOME $env:VERSAO" --notes "$env:NOME $env:VERSAO (marca Datarestore). Gerado por $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Publicado: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$tag"
