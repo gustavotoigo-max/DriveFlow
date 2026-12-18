@@ -1,7 +1,8 @@
 # Publica a versão Nexotool no site: gera o instalador e, se pedido, cria o release
 # "<produto>-vX.Y.Z" no win-portal com "<Exe>-Setup.exe" (é de lá que o site baixa e atualiza).
 # Publica só à mão (Actions > Publicar no site Nexotool > Run workflow, marcando "publicar"). Sem marcar,
-# e nos pull requests que mudam este arquivo ou o instalador, só gera o instalador como artefato, para conferir. A versão Datarestore não passa por aqui.
+# e nos pull requests que mudam este arquivo ou o instalador, só gera o instalador como artefato, para conferir. Ao terminar, publica também a versão Datarestore
+# (job datarestore, publicar-datarestore.yml): toda publicação gera as duas marcas.
 # Para publicar, o repositório precisa do segredo WIN_PORTAL_RELEASES_TOKEN: token do GitHub com
 # permissão "Contents: Read and write" só no repositório win-portal.
 name: Publicar no site Nexotool
@@ -93,3 +94,13 @@ jobs:
             --title "$env:NOME $env:VERSAO" --notes "$env:NOME $env:VERSAO (marca Nexotool). Gerado por $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "Publicado: $tag"
+
+  # Toda publicação gera as duas marcas: depois da Nexotool, a Datarestore (mesma versão, mesmo código).
+  datarestore:
+    needs: nexotool
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publicar-datarestore.yml
+    with:
+      publicar: ${{ github.event_name == 'workflow_dispatch' && inputs.publicar }}
+    secrets: inherit
