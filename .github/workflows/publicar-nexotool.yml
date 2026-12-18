@@ -43,7 +43,7 @@ jobs:
       - name: Dependências e Inno Setup
         shell: pwsh
         run: |
-          python -m pip install -r requirements-monitoring.txt pytest pyinstaller
+          python -m pip install -r requirements-monitoring.txt pytest nuitka
           choco install innosetup -y --no-progress
       - name: Testes (marca Nexotool)
         shell: pwsh
@@ -61,9 +61,7 @@ jobs:
       - name: Gerar o instalador
         shell: pwsh
         run: |
-          python -m marca_ui.definir_marca nexotool
-          python -m PyInstaller --noconfirm DriveFlow.spec
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/compilar_nexotool.ps1   # Nuitka: código compilado, mais difícil de burlar a licença
           Remove-Item driveflow/oauth_client.json -ErrorAction SilentlyContinue
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSAO" "/DMyAppMarca=nexotool" DriveFlow.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
