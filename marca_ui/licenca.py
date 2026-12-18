@@ -8,8 +8,14 @@ programas da loja:
 - o programa pede e-mail e chave uma vez (`POST /api/ativar`) e guarda a resposta assinada (Ed25519)
   em %LOCALAPPDATA%\\Nexotool\\Licencas\\<produto>.dat, cifrada com DPAPI;
 - a cada abertura confere a assinatura, o produto e o computador e revalida no site em segundo plano
-  (`POST /api/revalidar`); sem internet, continua liberado até `offline_max_days` (30) desde a última validação;
+  (`POST /api/revalidar`); sem internet, continua liberado até `valid_until_utc` (assinado pelo site: 30 dias
+  desde a última conferência, nunca depois do fim da compra);
 - licença revogada, vencida ou removida do computador no site: bloqueia e pede a chave de novo.
+
+Proteções (18/12/2026): o computador é identificado por três peças (MachineGuid, UUID da placa-mãe e número de
+série do disco do sistema), e o site aceita a troca de uma peça sem mudar a placa-mãe; o programa guarda o maior
+horário já visto e pede internet se o relógio voltar; `confirmar()` refaz a conferência sem rede e serve para
+conferir de novo antes de ações importantes (salvar, exportar, recuperar).
 
 Endereço do site: variável NEXOTOOL_SITE ou `SITE` (chamadas) e `SITE_PAGINAS` (navegador).
 """
@@ -43,6 +49,10 @@ APP_ID = "com.winportal.windowssoftware"
 CHAVE_PUBLICA_SITE = "MCowBQYDK2VwAyEAC+1kqNJbb/JCHz/x8RP64ch6D+J1jE/lTisaei7rPWs="
 TEMPO_LIMITE = 15
 DIAS_OFFLINE = 30
+#: Quanto o relógio pode estar atrás do maior horário já visto (horário de verão, acerto do relógio).
+TOLERANCIA_RELOGIO = timedelta(hours=6)
+#: Quanto o relógio pode estar atrás da hora do site na última conferência (fuso configurado errado).
+TOLERANCIA_SERVIDOR = timedelta(days=1)
 #: Recusas da revalidação que encerram a licença neste computador (as demais são tratadas como falta de rede).
 RECUSAS_DEFINITIVAS = {
     "LICENSE_REVOKED", "LICENSE_EXPIRED", "INVALID_LICENSE_STATUS", "INVALID_ACTIVATION", "MACHINE_MISMATCH",
@@ -102,10 +112,94 @@ def assinatura_valida(licenca: dict, assinatura_b64: str, chave_b64: str | None 
 
 
 # ------------------------------------------------------------------ computador
+@dataclass(frozen=True)
+class Identidade:
+    """Como o programa identifica o computador. O site guarda só hashes.
+
+    - `id`: SHA-256 das três peças (MachineGuid, UUID da placa-mãe, série do disco do sistema);
+    - `legado`: o id antigo (só MachineGuid), para o site migrar as ativações feitas antes de 18/12/2026;
+    - `pecas`: hash de cada peça, para o site aceitar a troca de uma peça (C#: Computador.cs, mesmas regras).
+    """
+    id: str
+    legado: str | None = None
+    pecas: dict | None = None
+
+
+def _hash(texto: str) -> str:
+    return hashlib.sha256(texto.encode()).hexdigest()
+
+
+def identidade_do_computador() -> Identidade:
+    guid = _machine_guid() or _id_substituto()
+    placa = _uuid_da_placa() or ""
+    disco = _serie_do_disco() or ""
+    pecas = {"guid": _hash(f"{APP_ID}|guid|{guid}")}
+    if placa:
+        pecas["board"] = _hash(f"{APP_ID}|board|{placa}")
+    if disco:
+        pecas["disk"] = _hash(f"{APP_ID}|disk|{disco}")
+    return Identidade(_hash(f"{APP_ID}|v2|{guid}|{placa}|{disco}"), _hash(f"{APP_ID}|{guid}"), pecas)
+
+
 def id_do_computador() -> str:
-    """SHA-256 do MachineGuid do Windows (o site guarda só este valor)."""
-    bruto = _machine_guid() or _id_substituto()
-    return hashlib.sha256(f"{APP_ID}|{bruto}".encode()).hexdigest()
+    return identidade_do_computador().id
+
+
+def _uuid_da_placa() -> str | None:
+    """UUID do sistema na tabela SMBIOS (tipo 1), em hexadecimal maiúsculo dos 16 bytes como estão na tabela."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.GetSystemFirmwareTable.restype = ctypes.c_uint
+            k.GetSystemFirmwareTable.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+            rsmb = int.from_bytes(b"RSMB", "big")
+            n = k.GetSystemFirmwareTable(rsmb, 0, None, 0)
+            if not n:
+                return None
+            buf = ctypes.create_string_buffer(n)
+            if k.GetSystemFirmwareTable(rsmb, 0, buf, n) != n:
+                return None
+            dados = buf.raw
+            tamanho = int.from_bytes(dados[4:8], "little")
+            return uuid_smbios(dados[8:8 + tamanho])
+    except Exception:
+        pass
+    return None
+
+
+def uuid_smbios(tabela: bytes) -> str | None:
+    """Procura a estrutura tipo 1 (System Information) e devolve o UUID (offset 8, 16 bytes)."""
+    i = 0
+    while i + 4 <= len(tabela):
+        tipo, tam = tabela[i], tabela[i + 1]
+        if tam < 4:
+            return None
+        if tipo == 1:
+            u = tabela[i + 8:i + 24] if tam >= 0x19 else b""
+            return u.hex().upper() if len(u) == 16 and u not in (b"\0" * 16, b"\xff" * 16) else None
+        if tipo == 127:
+            return None
+        j = i + tam
+        while j + 1 < len(tabela) and not (tabela[j] == 0 and tabela[j + 1] == 0):
+            j += 1
+        i = j + 2
+    return None
+
+
+def _serie_do_disco() -> str | None:
+    """Número de série do volume do Windows (muda ao formatar), em hexadecimal com 8 dígitos."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            serie = ctypes.c_uint32()
+            raiz = (os.environ.get("SystemDrive") or "C:") + "\\"
+            if ctypes.windll.kernel32.GetVolumeInformationW(ctypes.c_wchar_p(raiz), None, 0, ctypes.byref(serie),
+                                                            None, None, None, 0) and serie.value:
+                return f"{serie.value:08X}"
+    except Exception:
+        pass
+    return None
 
 
 def _machine_guid() -> str | None:
@@ -295,12 +389,15 @@ class Licenca:
     (a interface precisa repassar para a thread da tela)."""
 
     def __init__(self, produto: str, programa: str, versao: str, cliente: ClienteSite | None = None,
-                 arquivo: ArquivoLicenca | None = None, computador: str | None = None,
+                 arquivo: ArquivoLicenca | None = None, computador: str | Identidade | None = None,
                  agora: Callable[[], datetime] | None = None, chave_publica: str | None = None):
         self.produto, self.programa, self.versao = produto, programa, versao
         self._site = cliente or ClienteSite()
         self._arquivo = arquivo or ArquivoLicenca(produto)
-        self._computador = computador or id_do_computador()
+        if isinstance(computador, str):
+            computador = Identidade(computador)
+        self._identidade = computador or identidade_do_computador()
+        self._computador = self._identidade.id
         self._agora = agora or (lambda: datetime.now(timezone.utc))
         self._chave = chave_publica
         self._trava = threading.RLock()
@@ -331,11 +428,14 @@ class Licenca:
                 self._arquivo.apagar()
                 return self._definir(ATIVAR, erro, "LOCAL")
             self._resposta = resposta
-            if self._dentro_do_prazo(resposta):
+            maquina = self._maquina(resposta)
+            if maquina != "outra" and self._dentro_do_prazo(resposta):
+                self._marcar_hora(resposta)
                 st = self._definir(AUTORIZADO, "Licença ativa.")
-                if revalidar_em_fundo:
+                if revalidar_em_fundo and maquina == "mesma":
                     threading.Thread(target=self.revalidar, daemon=True, name="licenca").start()
                     return st
+        # licença de antes de 18/12 (id antigo) ou peça trocada: o site confirma e devolve o id novo
         return self.revalidar()
 
     def revalidar(self) -> Situacao:
@@ -346,11 +446,12 @@ class Licenca:
             lic = resposta.get("license") or {}
             corpo = {"license_id": lic.get("license_id"), "activation_id": lic.get("activation_id"),
                      "software": self.produto, "email": lic.get("email"), "machine_id": self._computador,
-                     "software_version": self.versao, "system_info": _sistema()}
+                     "software_version": self.versao, "system_info": _sistema(), **self._extras_identidade()}
+            liberavel = self._maquina(resposta) != "outra" and self._dentro_do_prazo(resposta)
             try:
                 nova = self._site.revalidar(corpo)
             except SemComunicacao:
-                if self._dentro_do_prazo(resposta):
+                if liberavel:
                     return self._definir(AUTORIZADO, "Licença ativa (sem conferir no site agora).")
                 return self._definir(SEM_COMUNICACAO, "Conecte-se à internet para confirmar a licença "
                                                       f"(fica liberada por até {DIAS_OFFLINE} dias sem internet).")
@@ -358,11 +459,11 @@ class Licenca:
                 if e.codigo in RECUSAS_DEFINITIVAS:
                     self._esquecer()
                     return self._definir(ATIVAR, e.mensagem, e.codigo)
-                return self._definir(AUTORIZADO if self._dentro_do_prazo(resposta) else SEM_COMUNICACAO,
-                                     e.mensagem, e.codigo)
-            erro = self._conferir(nova, email=lic.get("email"))
+                return self._definir(AUTORIZADO if liberavel else SEM_COMUNICACAO, e.mensagem, e.codigo)
+            erro = self._conferir(nova, email=lic.get("email")) or self._erro_maquina(nova)
             if erro:
-                return self._definir(SEM_COMUNICACAO if not self._dentro_do_prazo(resposta) else AUTORIZADO, erro)
+                return self._definir(AUTORIZADO if liberavel else SEM_COMUNICACAO, erro)
+            self._marcar_hora(nova, site=True)
             self._arquivo.salvar(nova)
             self._resposta = nova
             return self._definir(AUTORIZADO, "Licença ativa.")
@@ -376,7 +477,7 @@ class Licenca:
             return self._definir(ATIVAR, "Informe a chave da licença.", "CHAVE")
         corpo = {"app_id": APP_ID, "software": self.produto, "email": email, "license_key": chave,
                  "machine_id": self._computador, "machine_name": socket.gethostname(),
-                 "software_version": self.versao, "system_info": _sistema()}
+                 "software_version": self.versao, "system_info": _sistema(), **self._extras_identidade()}
         with self._trava:
             try:
                 resposta = self._site.ativar(corpo)
@@ -385,9 +486,10 @@ class Licenca:
                                      "NETWORK")
             except Recusa as e:
                 return self._definir(ATIVAR, e.mensagem, e.codigo)
-            erro = self._conferir(resposta, email=email)
+            erro = self._conferir(resposta, email=email) or self._erro_maquina(resposta)
             if erro:
                 return self._definir(ATIVAR, erro, "LOCAL")
+            self._marcar_hora(resposta, site=True)
             self._arquivo.salvar(resposta)
             self._resposta = resposta
             return self._definir(AUTORIZADO, "Licença ativada.")
@@ -401,6 +503,20 @@ class Licenca:
     def fechar(self) -> None:
         """Nada a encerrar no site (mantido por compatibilidade com a janela)."""
 
+    def confirmar(self) -> bool:
+        """Confere de novo, sem rede, a licença em uso (assinatura, programa, computador, prazo e relógio).
+        Chame antes de ações importantes; se falhar, a situação volta a pedir a licença."""
+        with self._trava:
+            resposta = self._resposta
+            if not self.autorizada or resposta is None:
+                return False
+            erro = self._conferir(resposta) or self._erro_maquina(resposta, aceitar_legado=True)
+            if erro is None and self._dentro_do_prazo(resposta):
+                return True
+            self._definir(SEM_COMUNICACAO if erro is None else ATIVAR,
+                          erro or "Conecte-se à internet para confirmar a licença.")
+            return False
+
     # regras
     def _conferir(self, resposta: dict, email: str | None = None) -> str | None:
         """Mensagem do problema, ou None se a resposta assinada vale para este produto e computador."""
@@ -412,8 +528,6 @@ class Licenca:
             return "Licença inválida ou corrompida. Ative de novo."
         if lic.get("app_id") != APP_ID or lic.get("product_id") != self.produto:
             return "Esta licença é de outro programa."
-        if lic.get("machine_id") != self._computador:
-            return "A licença pertence a outro computador. Ative de novo."
         if email and str(lic.get("email") or "").lower() != email.lower():
             return "O e-mail não corresponde à licença."
         if lic.get("revoked") or str(lic.get("status")).upper() == "REVOKED":
@@ -423,19 +537,71 @@ class Licenca:
             return MENSAGENS["LICENSE_EXPIRED"]
         return None
 
+    def _maquina(self, resposta: dict) -> str:
+        """"mesma" (id novo), "legado" (licença salva antes de 18/12, id só do MachineGuid) ou "outra"."""
+        mid = (resposta.get("license") or {}).get("machine_id")
+        if mid == self._computador:
+            return "mesma"
+        if self._identidade.legado and mid == self._identidade.legado:
+            return "legado"
+        return "outra"
+
+    def _erro_maquina(self, resposta: dict, aceitar_legado: bool = False) -> str | None:
+        m = self._maquina(resposta)
+        if m == "mesma" or (aceitar_legado and m == "legado"):
+            return None
+        return "A licença pertence a outro computador. Ative de novo."
+
+    def _extras_identidade(self) -> dict:
+        extras = {}
+        if self._identidade.legado:
+            extras["legacy_machine_id"] = self._identidade.legado
+        if self._identidade.pecas:
+            extras["machine_components"] = dict(self._identidade.pecas)
+        return extras
+
+    def _marcar_hora(self, resposta: dict, site: bool = False) -> None:
+        """Guarda (cifrado, fora da parte assinada) o maior horário já visto; ao conferir no site, recomeça
+        pela hora do site. Serve para perceber o relógio voltado para trás."""
+        if site:
+            lic = resposta.get("license") or {}
+            hora = _datas(lic.get("server_time_utc") or lic.get("last_validation_utc")) or self._agora()
+            resposta["_maior_hora_vista"] = hora.isoformat()
+            return
+        agora, antes = self._agora(), _datas(resposta.get("_maior_hora_vista"))
+        if antes is None or agora > antes:
+            resposta["_maior_hora_vista"] = agora.isoformat()
+            try:
+                self._arquivo.salvar(resposta)
+            except OSError:
+                pass
+
     def _dentro_do_prazo(self, resposta: dict) -> bool:
         lic = resposta.get("license") or {}
         if not lic.get("offline_allowed", True):
             return False
-        ref = _datas(lic.get("last_validation_utc") or lic.get("last_server_validation_utc") or lic.get("issued_at_utc"))
+        ref = _datas(lic.get("server_time_utc") or lic.get("last_validation_utc")
+                     or lic.get("last_server_validation_utc") or lic.get("issued_at_utc"))
         if ref is None:
             return False
-        try:
-            dias = int(lic.get("offline_max_days", DIAS_OFFLINE))
-        except (TypeError, ValueError):
-            dias = DIAS_OFFLINE
         agora = self._agora()
-        return ref - timedelta(days=1) <= agora <= ref + timedelta(days=max(0, dias))
+        # relógio voltado: antes da hora do site na última conferência ou do maior horário já visto aqui
+        if agora < ref - TOLERANCIA_SERVIDOR:
+            return False
+        maior = _datas(resposta.get("_maior_hora_vista"))
+        if maior is not None and agora < maior - TOLERANCIA_RELOGIO:
+            return False
+        limite = _datas(lic.get("valid_until_utc"))
+        if limite is None:  # resposta de antes de 18/12/2026
+            try:
+                dias = int(lic.get("offline_max_days", DIAS_OFFLINE))
+            except (TypeError, ValueError):
+                dias = DIAS_OFFLINE
+            limite = ref + timedelta(days=max(0, dias))
+            vence = _datas(lic.get("expires_at_utc"))
+            if vence is not None and vence < limite:
+                limite = vence
+        return agora <= limite
 
     def _esquecer(self) -> None:
         self._arquivo.apagar()

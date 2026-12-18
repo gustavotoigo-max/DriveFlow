@@ -386,6 +386,8 @@ class MainWindow(JanelaPadrao):
     def open_compress(self):
         if not self.winrar or self.compression is not None:
             return
+        if not self.confirmar_licenca():
+            return
         if not self.destination or not self.auth.account_id:
             self.notice('Escolha a pasta de destino e clique em Usar esta pasta.')
             return
@@ -949,6 +951,8 @@ class MainWindow(JanelaPadrao):
             self.task(lambda: self.with_drive(lambda drive: drive.create_folder(parent, name.strip())), lambda _: self.folders.refresh_folder(parent))
 
     def enqueue(self):
+        if not self.confirmar_licenca():  # confere de novo a licença (sem rede) antes de enviar
+            return
         if not self.destination or not self.auth.account_id:
             self.notice('Escolha a pasta de destino e clique em Usar esta pasta.')
             return
