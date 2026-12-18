@@ -647,6 +647,17 @@ class JanelaPadrao(QtWidgets.QWidget):
         """Licença liberada agora (sempre True na Datarestore). Confira antes de operações protegidas."""
         return self._licenca is None or self._licenca.guarda.autorizada
 
+    def confirmar_licenca(self) -> bool:
+        """Confere de novo a licença, sem rede, antes de uma ação importante (salvar, exportar, recuperar).
+        Na Datarestore é sempre True. Se a licença não vale mais, mostra o painel da licença e devolve False:
+        `if not self.confirmar_licenca(): return`."""
+        if self._licenca is None:
+            return True
+        if self._licenca.guarda.confirmar():
+            return True
+        self._licenca._mostrar(self._licenca.guarda.situacao)
+        return False
+
     @property
     def guarda_licenca(self) -> licenca.Licenca | None:
         return self._licenca.guarda if self._licenca else None
