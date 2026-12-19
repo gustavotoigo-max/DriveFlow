@@ -8,6 +8,16 @@ setlocal
 set MARCA=%~1
 if "%MARCA%"=="" set MARCA=datarestore
 if /i not "%MARCA%"=="datarestore" if /i not "%MARCA%"=="nexotool" echo ERRO: marca deve ser datarestore ou nexotool& exit /b 1
+rem Nexotool: compilada com o Nuitka (codigo C compilado, mais dificil de burlar a licenca); so o instalador usa.
+if /i "%MARCA%"=="nexotool" (
+  ".venv\Scripts\python.exe" -m pip install -r requirements-monitoring.txt nuitka
+  if errorlevel 1 exit /b 1
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools\compilar_nexotool.ps1 -Python ".venv\Scripts\python.exe"
+  if errorlevel 1 exit /b 1
+  echo Versao Nexotool: dist\DriveFlow\DriveFlow.exe ^(gere o instalador com DriveFlow.iss /DMyAppMarca=nexotool^).
+  pause
+  exit /b 0
+)
 ".venv\Scripts\python.exe" -m pip install -r requirements-monitoring.txt pyinstaller
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m marca_ui.definir_marca %MARCA%

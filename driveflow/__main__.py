@@ -20,6 +20,22 @@ from .version import __version__
 from .firebase_monitor import attach_monitor
 
 
+def _assinatura_ok():
+    """A licença e a atualização da Nexotool conferem assinaturas Ed25519: o pacote precisa carregar o cryptography.
+    Uma assinatura falsa tem de ser recusada como inválida, não por falta da biblioteca."""
+    import base64
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+    from marca_ui import licenca
+
+    chave = load_der_public_key(base64.b64decode(licenca.CHAVE_PUBLICA_SITE))
+    try:
+        chave.verify(bytes(64), b'teste')
+    except InvalidSignature:
+        return True
+    return False
+
+
 def main():
     smoke_dir = None
     smoke_output = None
@@ -82,8 +98,9 @@ def main():
             qr.add_data('driveflow-smoke')
             qr.make(fit=True)
             monitoring_dependencies = bool(reference.path and transport and qr.get_matrix())
+            signature = _assinatura_ok()
             client.close()
-            smoke_output.write_text(json.dumps({'ok': True, 'monitoring_dependencies': monitoring_dependencies, 'version': __version__, 'title': window.windowTitle(), 'pages': window.pages.count(), 'icon': not window.windowIcon().isNull(), 'assets': all(not icon.isNull() for icon in window.action_icons.values())}), encoding='utf-8')
+            smoke_output.write_text(json.dumps({'ok': True, 'monitoring_dependencies': monitoring_dependencies, 'signature': signature, 'version': __version__, 'title': window.windowTitle(), 'pages': window.pages.count(), 'icon': not window.windowIcon().isNull(), 'assets': all(not icon.isNull() for icon in window.action_icons.values())}), encoding='utf-8')
             window.close()
         QTimer.singleShot(500, finish_smoke)
     code = app.exec()

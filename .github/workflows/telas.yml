@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Dependências
-        run: python -m pip install -r requirements-monitoring.txt pytest pyinstaller
+        run: python -m pip install -r requirements-monitoring.txt pytest pyinstaller nuitka
       - name: Testes (nas duas marcas)
         shell: pwsh
         run: |
@@ -32,9 +32,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force capturas-ci | Out-Null
           foreach ($marca in "datarestore", "nexotool") {
-            python -m marca_ui.definir_marca $marca
-            python -m PyInstaller --noconfirm DriveFlow.spec
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($marca -eq "nexotool") {
+              ./tools/compilar_nexotool.ps1   # Nuitka (versão do site, com licença); já roda o teste do executável
+            } else {
+              python -m marca_ui.definir_marca $marca
+              python -m PyInstaller --noconfirm DriveFlow.spec
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
             foreach ($tema in "claro", "escuro") {
               $nome = "driveflow-$marca-$tema"
               $p = Start-Process "dist/DriveFlow/DriveFlow.exe" -ArgumentList @($tema, "--captura", "$PWD/capturas-ci/$nome.png") -PassThru
